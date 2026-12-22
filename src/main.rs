@@ -1,5 +1,6 @@
 mod indicator;
 mod layout;
+mod restore;
 mod session;
 mod skills;
 mod skills_panel;
@@ -22,8 +23,9 @@ fn main() -> io::Result<glib::ExitCode> {
     let dir = session::data_dir();
     session::install_assets(&dir)?;
 
-    if env::args().nth(1).as_deref() == Some("--save") {
-        session::save_loop(&dir)?;
+    let mut args = env::args().skip(1);
+    if args.next().as_deref() == Some("--save") {
+        session::save_loop(&dir, &args.next().unwrap_or_default())?;
         return Ok(glib::ExitCode::SUCCESS);
     }
 

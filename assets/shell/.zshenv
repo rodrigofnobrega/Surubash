@@ -27,6 +27,13 @@ if [[ -o interactive ]]; then
   }
   preexec_functions=(_surubash_preexec $preexec_functions)
   precmd_functions=(_surubash_precmd $precmd_functions)
+
+  # Com SIGHUP, o zsh termina com 1, como em um `exit` após um erro. Este código
+  # diz ao programa que o shell não terminou por vontade do usuário.
+  TRAPHUP() {
+    setopt no_check_jobs
+    exit 129
+  }
 fi
 unset _surubash_dir
 

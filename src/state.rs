@@ -16,8 +16,8 @@ const FILE: &str = "state.json";
 pub struct State {
     /// Na ordem da barra lateral.
     pub terminals: Vec<SavedTerminal>,
-    /// Terminais que sumiram junto com o servidor tmux, sem que ninguém os
-    /// fechasse. Ficam guardados, com o histórico, para serem restaurados.
+    /// Terminais que terminaram com a janela aberta sem que ninguém os encerrasse.
+    /// São restaurados na próxima abertura.
     pub lost: Vec<SavedTerminal>,
     /// Grupos e posição de todos os terminais, inclusive os de `lost`. Sem grupos não
     /// é gravada, e vale a ordem das duas listas.
@@ -58,30 +58,19 @@ impl State {
         session::write_private(&dir.join(FILE), &serde_json::to_vec_pretty(self)?)
     }
 
-    /// Deixa em `terminals` só as sessões vivas e devolve as que terminaram com o
-    /// programa fechado. O servidor tmux sai com a última sessão, então nenhuma
-    /// sessão viva quer dizer que ele não existe, e nesse caso nada é descartado.
-    pub fn reconcile(&mut self, live: &[String]) -> Vec<SavedTerminal> {
-        let ended = self.match_live(live);
-        let known = self.lost.iter().chain(&self.terminals);
-        self.layout
-            .complete(known.map(|terminal| terminal.id.as_str()));
-        ended
-    }
-
-    fn match_live(&mut self, live: &[String]) -> Vec<SavedTerminal> {
-        if live.is_empty() {
-            self.lost.append(&mut self.terminals);
-            return Vec::new();
-        }
-        let is_live = |terminal: &SavedTerminal| live.contains(&terminal.id);
-        let (terminals, ended) = mem::take(&mut self.terminals)
+    /// Deixa em `terminals` as sessões vivas e as que precisam ser restauradas, e devolve
+    /// as que terminaram por conta própria com o programa fechado.
+    pub fn reconcile(
+        &mut self,
+        live: &[String],
+        has_ended: impl Fn(&str) -> bool,
+    ) -> Vec<SavedTerminal> {
+        let known = mem::take(&mut self.lost)
             .into_iter()
-            .partition(is_live);
-        let (found, lost) = mem::take(&mut self.lost).into_iter().partition(is_live);
+            .chain(mem::take(&mut self.terminals));
+        let (ended, terminals) =
+            known.partition(|item| !live.contains(&item.id) && has_ended(&item.id));
         self.terminals = terminals;
-        self.lost = lost;
-        self.terminals.extend::<Vec<_>>(found);
 
         for id in live {
             if self.terminals.iter().any(|terminal| terminal.id == *id) {
@@ -91,6 +80,8 @@ impl State {
             let id = id.clone();
             self.terminals.push(SavedTerminal { id, name });
         }
+        let ids = self.terminals.iter().map(|terminal| terminal.id.as_str());
+        self.layout.complete(ids);
         ended
     }
 }
@@ -122,35 +113,36 @@ mod tests {
     }
 
     #[test]
-    fn mantem_nome_e_ordem_dos_vivos_e_descarta_os_terminados() {
+    fn mantem_nome_e_ordem_e_descarta_so_os_terminados() {
         let mut state = State {
             terminals: saved(&[("c", "api"), ("x", "fim"), ("a", "Terminal 1")]),
             lost: saved(&[("z", "antigo")]),
             ..State::default()
         };
-        let ended = state.reconcile(&ids(&["a", "b", "c"]));
+        // Uma sessão viva vale mais do que a marca de fim.
+        let ended = state.reconcile(&ids(&["a", "b"]), |id| ["x", "a"].contains(&id));
         assert_eq!(ended, saved(&[("x", "fim")]));
-        let expected = [("c", "api"), ("a", "Terminal 1"), ("b", "Terminal 2")];
+        let expected = [
+            ("z", "antigo"),
+            ("c", "api"),
+            ("a", "Terminal 1"),
+            ("b", "Terminal 2"),
+        ];
         assert_eq!(state.terminals, saved(&expected));
-        assert_eq!(state.lost, saved(&[("z", "antigo")]));
+        assert!(state.lost.is_empty());
     }
 
     #[test]
-    fn sem_servidor_guarda_os_registros_mesmo_apos_abrir_outro_terminal() {
+    fn sem_servidor_todos_voltam_menos_os_terminados() {
         let mut state = State {
             terminals: saved(&[("a", "api"), ("b", "web")]),
+            lost: saved(&[("z", "antigo")]),
             ..State::default()
         };
-        assert!(state.reconcile(&[]).is_empty());
-        assert!(state.terminals.is_empty());
-
-        state.terminals = saved(&[("n", "Terminal 1")]);
-        assert!(state.reconcile(&ids(&["n"])).is_empty());
-        assert_eq!(state.lost, saved(&[("a", "api"), ("b", "web")]));
-
-        state.reconcile(&ids(&["n", "b"]));
-        assert_eq!(state.terminals, saved(&[("n", "Terminal 1"), ("b", "web")]));
-        assert_eq!(state.lost, saved(&[("a", "api")]));
+        let ended = state.reconcile(&[], |id| id == "b");
+        assert_eq!(ended, saved(&[("b", "web")]));
+        assert_eq!(state.terminals, saved(&[("z", "antigo"), ("a", "api")]));
+        assert!(state.lost.is_empty());
     }
 
     #[test]
@@ -203,7 +195,7 @@ mod tests {
     fn arquivo_sem_grupos_continua_legivel_e_igual() {
         let mut state: State = serde_json::from_str(WITHOUT_GROUPS).unwrap();
         let live: Vec<_> = state.terminals.iter().map(|item| item.id.clone()).collect();
-        assert!(state.reconcile(&live).is_empty());
+        assert!(state.reconcile(&live, |_| false).is_empty());
         assert_eq!(state.layout.ids().collect::<Vec<_>>(), live);
         let written = serde_json::to_string_pretty(&state).unwrap();
         assert_eq!(written, WITHOUT_GROUPS);
@@ -227,26 +219,25 @@ mod tests {
     fn grupos_e_posicoes_sobrevivem_a_perda_do_servidor() {
         let mut state: State = serde_json::from_str(WITH_GROUPS).unwrap();
         let layout = state.layout.clone();
-        assert!(state.reconcile(&[]).is_empty());
+        assert!(state.reconcile(&[], |_| false).is_empty());
         assert_eq!(state.layout, layout);
 
+        // Perdidos com a janela aberta, em que depois surgiu outro terminal.
+        state.lost = mem::take(&mut state.terminals);
         state.terminals = saved(&[("n", "Terminal 1")]);
-        state.reconcile(&ids(&["n"]));
         let written = serde_json::to_string(&state).unwrap();
         let mut state: State = serde_json::from_str(&written).unwrap();
-        assert_eq!(state.lost, saved(&[("a", "A"), ("b", "B"), ("c", "C")]));
+        state.reconcile(&ids(&["n"]), |_| false);
+        assert!(state.lost.is_empty());
         assert_eq!(order(&state), ["a", "G", "b", "H", "c", "n"]);
         assert_eq!(state.layout.group_of("b").unwrap().name, "api");
-
-        state.reconcile(&ids(&["n", "b"]));
-        assert_eq!(state.layout.group_of("b").unwrap().id, "G");
         assert!(state.layout.group("G").unwrap().collapsed);
     }
 
     #[test]
     fn grupo_continua_quando_o_ultimo_terminal_termina() {
         let mut state: State = serde_json::from_str(WITH_GROUPS).unwrap();
-        let ended = state.reconcile(&ids(&["a", "c"]));
+        let ended = state.reconcile(&ids(&["a", "c"]), |id| id == "b");
         assert_eq!(ended, saved(&[("b", "B")]));
         assert_eq!(order(&state), ["a", "G", "H", "c"]);
     }
