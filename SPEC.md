@@ -94,7 +94,7 @@ A lista `lost` guarda, para a restauração da #5, os terminais que sumiram com 
 
 `layout` inclui os identificadores de `lost`. É assim que um terminal perdido lembra o grupo e a posição: restaurá-lo é passar o registro de `lost` para `terminals`. Um grupo só guarda identificadores de terminais, então o formato não permite grupo dentro de grupo. Sem nenhum grupo, `layout` não é gravado e vale a ordem das listas, com os perdidos antes dos vivos.
 
-O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos o histórico e o estado salvos são apagados.
+O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos o histórico, o estado e o aviso já visto são apagados.
 
 A confirmação ao fechar aparece quando a integração do shell informa um comando em execução ou quando há um em primeiro plano, segundo o `/proc`. Sem a integração, laços só com comandos internos do shell não são percebidos. Tarefas em segundo plano nunca são.
 
@@ -142,12 +142,25 @@ O shell grava uma linha em `status/<id>`, substituída no início e no fim de ca
 | 1 | Processo do shell |
 | 2 e 3 | Início e texto do comando atual, vazios com o shell parado |
 | 4 a 7 | Início, fim, código de saída e texto do último comando terminado |
+| 8 a 11 | O mesmo, da última tarefa de 10 segundos ou mais. Só existem depois da primeira |
 
 - **Tempo:** os instantes contam desde que a máquina ligou (`/proc/uptime`). Ajustar o relógio não afeta o cronômetro, e o tempo com a máquina suspensa é contado.
 - **Texto do comando:** até 200 caracteres, em uma linha. Pode conter segredos, como o histórico. No bash ele vem do histórico e fica vazio quando `HISTCONTROL` ou `HISTIGNORE` pode ter descartado o comando.
 - **zsh:** `ZDOTDIR` aponta para a integração só até o `.zshenv`, que restaura o valor do usuário. O resto da configuração e o histórico ficam nos lugares de sempre.
 - **bash:** a integração é o `--rcfile`, que lê o `~/.bashrc`. O `/etc/bash.bashrc` é lido antes pelo próprio bash. Ela acrescenta um item ao fim de `PROMPT_COMMAND` e um trecho ao fim de `PS0`, sem usar `trap DEBUG`. Exige bash 5.1; antes disso, o terminal fica sem indicador.
 - **Sem estado conhecido:** o indicador some quando o shell é trocado (`exec zsh`) ou morre, e enquanto outro shell interativo está aberto dentro dele.
+
+### Avisos
+Uma só regra, `alert::is_due`, decide se um fim gera aviso: a tarefa durou 10 segundos ou mais e o terminal não está em foco. A #8 usa a mesma regra para os turnos do Claude.
+
+- **Em foco:** o terminal selecionado, com a janela ativa. Com um diálogo ou o painel de skills na frente, nenhum terminal está em foco.
+- **Destaque:** `✓` e `feito`, ou `!` e `erro N`, no lugar do estado do shell e do cronômetro, que continuam na dica. Fica até o terminal ser aberto e sobrevive a fechar o programa.
+- **Ao reabrir:** o programa mostra um terminal por conta própria. O destaque dele só some com a primeira tecla ou o primeiro clique na janela.
+- **Interrupção:** Ctrl+C (código 130) e Ctrl+Z (148) não geram aviso nem destaque, porque são ação da própria pessoa.
+- **Grupo recolhido:** o cabeçalho mostra o símbolo e quantos terminais têm aquele resultado. Com sucesso e erro juntos, o erro prevalece.
+- **Notificação:** uma por terminal, trocada pela seguinte. O nome e o comando vão no título, que é sempre texto puro; no corpo, o KDE interpretaria marcação. Abrir ou fechar o terminal a retira.
+- **Clique:** traz a janela, abre o terminal, sem expandir o grupo, e fecha o painel ou o diálogo que estiver na frente, o que equivale a cancelar. No Wayland, a janela usa a autorização que o serviço de notificações envia (`ActivationToken`), porque o GIO não a repassa.
+- **Já visto:** `seen/<id>` guarda o início e o fim da última tarefa longa vista. Os instantes recomeçam quando a máquina liga, então só servem para reconhecer a mesma tarefa, e não para saber qual é a mais nova.
 
 ### Estado do Claude
 Para o shell, uma sessão do Claude aberta é um único comando longo. Por isso, enquanto ela roda, o estado vem dos hooks do Claude:
@@ -209,7 +222,9 @@ Medido em um KWin aninhado, sem tela física.
 ### Limitações conhecidas
 - O VTE ignora OSC 52. Programas que só copiam por essa sequência não alcançam a área de transferência. O Claude copia pelo `wl-copy`, do pacote `wl-clipboard`.
 - Com texto selecionado ou a tela rolada para cima, a saída nova só aparece ao voltar ao fim.
-- Só o último comando terminado fica gravado. Se outro comando, já digitado, terminar em seguida com o programa fechado, o resultado do anterior se perde.
+- Só o último comando e a última tarefa longa ficam gravados. Se duas tarefas longas terminarem com o programa fechado, só a segunda aparece.
+- Um terminal aberto por uma versão anterior aos avisos grava só o último comando. Nele, um comando curto apaga a tarefa longa que terminou com o programa fechado. Na primeira abertura depois da atualização, uma tarefa longa já vista pode aparecer destacada.
+- Clicar em uma notificação só funciona com o programa aberto. Por isso ele retira as que restam ao fechar, e o destaque continua.
 - Recarregar um `.bashrc` que redefine `PROMPT_COMMAND` inteiro como lista, ou um `.zshrc` que redefine `precmd_functions`, deixa o terminal como processando até o comando seguinte.
 - Programas que ficam abertos, como editores, `ssh` e `sudo -s`, contam como um único comando em execução.
 - Se o `/etc/zsh/zshenv` definir `ZDOTDIR`, a integração com o zsh não é carregada.

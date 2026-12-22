@@ -8,6 +8,7 @@ use std::process::Command;
 use std::time::Duration;
 use std::{env, thread};
 
+use crate::alert;
 use crate::status::{self, Status};
 
 pub const SOCKET: &str = "surubash";
@@ -26,7 +27,7 @@ pub fn home() -> PathBuf {
 }
 
 pub fn install_assets(dir: &Path) -> io::Result<()> {
-    for sub in ["shell", "history", status::DIR] {
+    for sub in ["shell", "history", status::DIR, alert::DIR] {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -198,6 +199,7 @@ pub fn close(socket: &str, id: &str) -> io::Result<()> {
 /// Apaga o histórico e o estado de um terminal que não volta mais.
 pub fn forget(dir: &Path, id: &str) {
     let _ = fs::remove_file(status::path(dir, id));
+    let _ = fs::remove_file(alert::seen_path(dir, id));
     let _ = fs::remove_file(dir.join("history").join(id));
 }
 
@@ -634,6 +636,28 @@ mod tests {
     #[test]
     fn acompanha_os_comandos_do_bash() {
         acompanha_os_comandos("bash", BASH_FILES);
+    }
+
+    #[test]
+    fn comandos_curtos_nao_apagam_a_ultima_tarefa_longa() {
+        for shell in ["bash", "zsh"] {
+            let terminal = Integrated::open(&format!("longa-{shell}"), &[shell], &[(".zshrc", "")]);
+            let content = || {
+                let path = status::path(&terminal.server.dir, &terminal.id);
+                fs::read_to_string(path).unwrap()
+            };
+            terminal.wait_idle();
+            // Um décimo de segundo, para não esperar dez.
+            terminal.run("_surubash_long=10");
+            assert_eq!(content().split('\x1f').count(), 7);
+            terminal.run("sleep 0.2; (exit 4)");
+            terminal.run("_surubash_long=1000");
+            terminal.run("true");
+            let content = content();
+            let fields: Vec<&str> = content.trim_end().split('\x1f').collect();
+            assert_eq!(fields[5..7], ["0", "true"]);
+            assert_eq!(fields[9..], ["4", "sleep 0.2; (exit 4)"], "{shell}");
+        }
     }
 
     #[test]
