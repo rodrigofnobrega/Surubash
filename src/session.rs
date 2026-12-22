@@ -8,7 +8,9 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, thread};
 
+use crate::agent;
 use crate::alert;
+use crate::launcher;
 use crate::restore;
 use crate::status::{self, Status};
 
@@ -32,6 +34,7 @@ pub fn install_assets(dir: &Path) -> io::Result<()> {
     for sub in subs
         .into_iter()
         .chain([restore::DIR, restore::ENDED, alert::DIR])
+        .chain([agent::DIR, agent::RESUME, launcher::DIR])
     {
         DirBuilder::new()
             .recursive(true)
@@ -131,6 +134,11 @@ fn integration(dir: &Path, id: &str, shell: &str) -> io::Result<Integration> {
     private_file().append(true).open(&status)?;
     let var = format!("{}={}", status::VARIABLE, status.display());
     integration.vars.push(var);
+    private_file().append(true).open(agent::path(dir, id))?;
+    // O servidor tmux pode ter sido iniciado por outra versão do programa.
+    let program = env::current_exe()?;
+    let var = format!("SURUBASH_BIN={}", program.display());
+    integration.vars.push(var);
     Ok(integration)
 }
 
@@ -213,6 +221,14 @@ fn has_foreground_command(stat: &str) -> bool {
         return false;
     };
     group != foreground
+}
+
+/// Digita uma linha no terminal, como se fosse a pessoa.
+pub fn type_line(socket: &str, id: &str, line: &str) -> io::Result<()> {
+    let target = format!("={id}:");
+    tmux(socket, &["send-keys", "-t", &target, "-l", line])?;
+    tmux(socket, &["send-keys", "-t", &target, "Enter"])?;
+    Ok(())
 }
 
 /// Encerra o shell e todos os processos do terminal. O systemd envia SIGTERM e
@@ -740,6 +756,67 @@ mod tests {
             let fields: Vec<&str> = content.trim_end().split('\x1f').collect();
             assert_eq!(fields[5..7], ["0", "true"]);
             assert_eq!(fields[9..], ["4", "sleep 0.2; (exit 4)"], "{shell}");
+        }
+    }
+
+    #[test]
+    fn a_funcao_claude_preserva_a_chamada_e_a_configuracao_do_usuario() {
+        let rc = "alias claude='claude --meu'\n";
+        for shell in ["bash", "zsh"] {
+            let files = [(".bashrc", rc), (".zshrc", rc)];
+            let terminal = Integrated::open(&format!("claude-{shell}"), &[shell], &files);
+            let program = terminal.file("programa");
+            let script = "#!/bin/sh\nprintf '[%s]' \"$@\"; cat; exit 7\n";
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            terminal.wait_idle();
+            // O programa do teste não pode ser executado: abriria a janela.
+            terminal.run(&format!("_surubash_bin={program}"));
+            let output = terminal.file("saida");
+            let line = format!("echo entrada | claude 'a  b' '' '*' > {output}");
+            assert_eq!(terminal.run(&line).0, 7, "{shell}");
+            let expected = "[--claude][--meu][a  b][][*]entrada\n";
+            assert_eq!(fs::read_to_string(&output).unwrap(), expected, "{shell}");
+
+            // Uma função do usuário fica no lugar da nossa.
+            terminal.run("unalias claude; function claude { return 5; }");
+            assert_eq!(terminal.run("claude").0, 5);
+        }
+    }
+
+    #[test]
+    fn uma_sessao_do_claude_nao_conta_como_tarefa_longa() {
+        for shell in ["bash", "zsh"] {
+            let terminal =
+                Integrated::open(&format!("sessao-{shell}"), &[shell], &[(".zshrc", "")]);
+            let (dir, id) = (&terminal.server.dir, &terminal.id);
+            terminal.wait_idle();
+            // Um décimo de segundo, para não esperar dez.
+            terminal.run("_surubash_long=10");
+            let session = |code: i32| {
+                let line = format!("sleep 0.4; (exit {code})");
+                terminal.keys(&["-l", &line]);
+                terminal.keys(&["Enter"]);
+                terminal.wait_running(&line);
+                let start = status::running_since(dir, id).unwrap();
+                let record = format!("{{\"command\":\"{start}\",\"session\":\"\"}}");
+                fs::write(agent::path(dir, id), record).unwrap();
+                terminal.wait_idle();
+                assert_eq!(terminal.status().unwrap().last.unwrap().code, code);
+            };
+            let long = || {
+                let content = fs::read_to_string(status::path(dir, id)).unwrap();
+                let fields: Vec<&str> = content.trim_end().split('\x1f').skip(7).collect();
+                fields.join(" ")
+            };
+            session(3);
+            assert_eq!(long(), "-", "{shell}");
+            terminal.run("true");
+            assert_eq!(long(), "-", "{shell}");
+            terminal.run("sleep 0.2; (exit 4)");
+            assert!(long().ends_with(" 4 sleep 0.2; (exit 4)"), "{shell}");
+            session(5);
+            assert!(long().ends_with(" 4 sleep 0.2; (exit 4)"), "{shell}");
         }
     }
 

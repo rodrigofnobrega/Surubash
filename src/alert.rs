@@ -21,6 +21,8 @@ pub fn is_due(duration: Duration, in_focus: bool) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
+    /// O Claude espera uma resposta. Não é um fim, mas é mostrado no mesmo lugar.
+    Waiting,
     Done,
     Failed(i32),
 }
@@ -37,6 +39,7 @@ impl Outcome {
 
     pub fn class(self) -> &'static str {
         match self {
+            Self::Waiting => "waiting",
             Self::Done => "done",
             Self::Failed(_) => "failed",
         }
@@ -45,6 +48,7 @@ impl Outcome {
     /// Texto do ladrilho. A figura de concluída já diz tudo.
     pub fn symbol(self) -> &'static str {
         match self {
+            Self::Waiting => "?",
             Self::Done => "",
             Self::Failed(_) => "!",
         }
@@ -52,17 +56,22 @@ impl Outcome {
 
     pub fn note(self) -> String {
         match self {
+            Self::Waiting => "espera".into(),
             Self::Done => "feito".into(),
             Self::Failed(code) => format!("erro {code}"),
         }
     }
 }
 
-/// O que um grupo recolhido mostra sobre os terminais dele: o erro prevalece. Devolve
+/// O que um grupo recolhido mostra sobre os terminais dele: prevalece quem espera a
+/// pessoa e, depois, o erro. Devolve
 /// também quantos terminais estão nesse estado.
 pub fn summary(outcomes: &[Outcome]) -> Option<(Outcome, usize)> {
-    let failed = |outcome: &&Outcome| matches!(outcome, Outcome::Failed(_));
-    let worst = outcomes.iter().find(failed).or(outcomes.first())?;
+    let worst = outcomes.iter().min_by_key(|outcome| match outcome {
+        Outcome::Waiting => 0,
+        Outcome::Failed(_) => 1,
+        Outcome::Done => 2,
+    })?;
     let same = outcomes.iter().filter(|item| item.class() == worst.class());
     Some((*worst, same.count()))
 }
@@ -132,6 +141,11 @@ impl Tracker {
 
 pub fn seen_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(DIR).join(id)
+}
+
+/// Os turnos do Claude têm o próprio registro de aviso visto em cada terminal.
+pub fn agent_key(id: &str) -> String {
+    format!("{id}.claude")
 }
 
 pub fn is_seen(dir: &Path, id: &str, task: &Finished) -> bool {
@@ -218,5 +232,12 @@ mod tests {
         assert_eq!(summary(&[]), None);
         assert_eq!(summary(&[Done, Done]), Some((Done, 2)));
         assert_eq!(summary(&[Done, Failed(1), Failed(2)]), Some((Failed(1), 2)));
+    }
+
+    #[test]
+    fn no_grupo_quem_espera_a_pessoa_prevalece_sobre_o_erro() {
+        use Outcome::{Done, Failed, Waiting};
+        let outcomes = [Done, Failed(1), Waiting, Failed(2)];
+        assert_eq!(summary(&outcomes), Some((Waiting, 1)));
     }
 }

@@ -1,3 +1,4 @@
+mod agents;
 mod alerts;
 mod groups;
 
@@ -12,6 +13,7 @@ use gtk4::{accessible, gdk, gio, glib, pango};
 use vte4::prelude::*;
 
 use self::groups::Header;
+use crate::agent::{self, Agent};
 use crate::alert::Tracker;
 use crate::indicator::Indicator;
 use crate::layout::{Item, Layout, Place};
@@ -45,6 +47,15 @@ impl Terminal {
     }
 }
 
+/// Avisos de um terminal: das tarefas do shell e dos turnos do Claude.
+#[derive(Default)]
+struct Alerts {
+    shell: Tracker,
+    agent: Tracker,
+    /// Desde quando o Claude espera a pessoa. `None` antes da primeira leitura.
+    waiting: Option<Option<Duration>>,
+}
+
 struct Window {
     window: gtk4::ApplicationWindow,
     list: gtk4::ListBox,
@@ -62,11 +73,11 @@ struct Window {
     layout: RefCell<Layout>,
     /// Ver `State::lost`.
     lost: RefCell<Vec<SavedTerminal>>,
-    /// Avisa quando um shell grava o estado. Para de avisar se sair da memória.
-    monitor: Option<gio::FileMonitor>,
+    /// Avisam quando um shell ou um agente grava o estado. Param se saírem da memória.
+    monitors: Vec<gio::FileMonitor>,
     /// O temporizador dos cronômetros está ligado.
     ticking: Cell<bool>,
-    alerts: RefCell<HashMap<String, Tracker>>,
+    alerts: RefCell<HashMap<String, Alerts>>,
     /// Alguém já teclou ou clicou nesta janela.
     used: Cell<bool>,
 }
@@ -209,7 +220,10 @@ impl Window {
             headers: RefCell::default(),
             layout: RefCell::default(),
             lost: RefCell::default(),
-            monitor: monitor_status(),
+            monitors: [status::DIR, agent::DIR]
+                .into_iter()
+                .filter_map(monitor)
+                .collect(),
             ticking: Cell::default(),
             alerts: RefCell::default(),
             used: Cell::default(),
@@ -263,6 +277,7 @@ impl Window {
                 .set_visible_child_name(page.as_deref().unwrap_or(EMPTY_PAGE));
             ui.update_headers();
             ui.see_selected();
+            ui.resume_selected();
         });
         let ui = self.clone();
         self.list.connect_row_activated(move |_, row| {
@@ -297,19 +312,19 @@ impl Window {
     }
 
     fn connect_status(self: &Rc<Self>) {
-        let Some(monitor) = &self.monitor else {
-            return;
-        };
-        let ui = Rc::downgrade(self);
-        monitor.connect_changed(move |_, file, _, event| {
-            // Antes do fim da gravação, o arquivo pode estar vazio.
-            if event != gio::FileMonitorEvent::ChangesDoneHint {
-                return;
-            }
-            if let (Some(ui), Some(name)) = (ui.upgrade(), file.basename()) {
-                ui.update_status(&name.to_string_lossy());
-            }
-        });
+        for monitor in &self.monitors {
+            let ui = Rc::downgrade(self);
+            monitor.connect_changed(move |_, file, _, event| {
+                // Antes do fim da gravação, o arquivo pode estar vazio.
+                if event != gio::FileMonitorEvent::ChangesDoneHint {
+                    return;
+                }
+                if let (Some(ui), Some(name)) = (ui.upgrade(), file.basename()) {
+                    ui.update_status(&name.to_string_lossy());
+                    ui.resume_selected();
+                }
+            });
+        }
     }
 
     fn update_status(self: &Rc<Self>, id: &str) {
@@ -323,9 +338,11 @@ impl Window {
     /// Relê o estado do disco e atualiza a linha do terminal. Devolve quanto falta
     /// para o cronômetro mudar, se houver um.
     fn refresh(&self, id: &str) -> Option<Duration> {
-        let status = Status::read(&session::data_dir(), id);
-        let highlight = self.highlight(id);
-        self.find(id)?.indicator.show(status.as_ref(), highlight)
+        let dir = session::data_dir();
+        let status = Status::read(&dir, id);
+        let agent = Agent::read(&dir, id, status.as_ref());
+        let indicator = self.find(id)?.indicator;
+        indicator.show(status.as_ref(), agent.as_ref(), self.highlight(id))
     }
 
     /// Só há temporizador enquanto algum terminal processa.
@@ -405,7 +422,13 @@ impl Window {
         row.update_relation(&[accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
         let indicator = Indicator::new(&row);
         content.append(&indicator.icon);
-        content.append(&label);
+        let names = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .valign(gtk4::Align::Center)
+            .build();
+        names.append(&label);
+        names.append(&indicator.context);
+        content.append(&names);
         content.append(&indicator.note);
         content.append(&close);
         groups::make_draggable(&row, &label);
@@ -436,6 +459,7 @@ impl Window {
             ui.remove(&id);
         });
 
+        self.connect_answers(&terminal);
         self.pages.add_named(&terminal.view, Some(&terminal.id));
         self.terminals.borrow_mut().push(terminal.clone());
         self.list.append(&terminal.row);
@@ -548,14 +572,20 @@ impl Window {
     }
 
     fn request_close(self: &Rc<Self>, terminal: &Terminal) {
-        if !Self::is_busy(terminal) {
-            self.close(terminal);
-            return;
-        }
+        let detail = match Self::agent(terminal) {
+            Some(agent) if agent.is_busy() => {
+                "O Claude está no meio de um turno neste terminal. Ele será encerrado."
+            }
+            Some(_) => "O Claude está aberto neste terminal. Ele será encerrado.",
+            None if Self::is_busy(terminal) => {
+                "Há um comando em execução neste terminal. Ele será encerrado."
+            }
+            None => return self.close(terminal),
+        };
         let dialog = gtk4::AlertDialog::builder()
             .modal(true)
             .message(format!("Fechar “{}”?", terminal.label.text()))
-            .detail("Há um comando em execução neste terminal. Ele será encerrado.")
+            .detail(detail)
             .buttons(["Cancelar", "Fechar terminal"])
             .cancel_button(0)
             .default_button(0)
@@ -610,8 +640,8 @@ impl Window {
     }
 }
 
-fn monitor_status() -> Option<gio::FileMonitor> {
-    let dir = gio::File::for_path(session::data_dir().join(status::DIR));
+fn monitor(sub: &str) -> Option<gio::FileMonitor> {
+    let dir = gio::File::for_path(session::data_dir().join(sub));
     dir.monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
         .inspect_err(|error| eprintln!("Não foi possível acompanhar os terminais: {error}"))
         .ok()

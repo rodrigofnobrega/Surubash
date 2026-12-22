@@ -549,6 +549,9 @@ impl Window {
     }
 
     pub(super) fn is_busy(terminal: &Terminal) -> bool {
+        if let Some(agent) = Self::agent(terminal) {
+            return agent.is_busy();
+        }
         // Sem conseguir verificar, é mais seguro perguntar do que encerrar um comando.
         session::is_busy(session::SOCKET, &session::data_dir(), &terminal.id).unwrap_or(true)
     }
@@ -608,6 +611,8 @@ fn is_covered(doomed: &[Doomed], confirmed: &[Doomed]) -> bool {
 
 fn describe_alert(outcome: Outcome, total: usize) -> String {
     match (outcome, total) {
+        (Outcome::Waiting, 1) => "1 agente esperando você".into(),
+        (Outcome::Waiting, _) => format!("{total} agentes esperando você"),
         (Outcome::Done, 1) => "1 tarefa concluída, não vista".into(),
         (Outcome::Done, _) => format!("{total} tarefas concluídas, não vistas"),
         (Outcome::Failed(_), 1) => "1 tarefa com erro, não vista".into(),

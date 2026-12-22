@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::alert::LONG_TASK;
 
 pub const DIR: &str = "status";
@@ -27,7 +29,7 @@ pub struct Running {
     pub command: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Finished {
     pub start: Duration,
     pub end: Duration,
@@ -55,6 +57,14 @@ impl Status {
 pub fn last_long(dir: &Path, id: &str) -> Option<Option<Finished>> {
     let content = fs::read(path(dir, id)).ok()?;
     parse_long(&String::from_utf8_lossy(&content))
+}
+
+/// Início do comando atual, como o shell o gravou, ainda que o shell não exista mais.
+pub fn running_since(dir: &Path, id: &str) -> Option<String> {
+    let content = fs::read(path(dir, id)).ok()?;
+    let content = String::from_utf8_lossy(&content);
+    let start = content.strip_suffix('\n')?.split('\x1f').nth(1)?;
+    (!start.is_empty()).then(|| start.to_owned())
 }
 
 pub fn path(dir: &Path, id: &str) -> PathBuf {
@@ -88,13 +98,16 @@ fn parse(content: &str) -> Option<(u32, Status)> {
     Some((pid.parse().ok()?, Status { running, last }))
 }
 
-/// Os campos 8 a 11 só existem depois da primeira tarefa longa. Um shell aberto por uma
+/// Os campos 8 a 11 só existem depois da primeira tarefa longa e só têm um traço se
+/// ela foi uma sessão do Claude, que avisa a cada turno. Um shell aberto por uma
 /// versão anterior do programa nunca os grava, e nele só resta o último comando.
 fn parse_long(content: &str) -> Option<Option<Finished>> {
     let fields: Vec<&str> = content.strip_suffix('\n')?.split('\x1f').collect();
     let last = fields.get(3..)?;
-    let long = last.get(4..).and_then(finished);
-    let long = long.or_else(|| finished(last));
+    let long = match last.get(4..) {
+        None | Some([]) => finished(last),
+        Some(long) => finished(long),
+    };
     Some(long.filter(|task| task.duration() >= LONG_TASK))
 }
 
@@ -217,6 +230,8 @@ mod tests {
         assert_eq!(parse(&both), parse(&format!("{short}\n")));
         let old = "7\x1f\x1f\x1f1.00\x1f11.00\x1f3\x1fmake\n";
         assert_eq!(code(old), Some(Some(3)), "formato anterior");
+        let agent = "7\x1f\x1f\x1f1.00\x1f60.00\x1f0\x1fclaude\x1f-\n";
+        assert_eq!(code(agent), Some(None), "sessão do Claude");
         for partial in ["", "\n", &both[..both.len() - 1]] {
             assert_eq!(code(partial), None);
         }

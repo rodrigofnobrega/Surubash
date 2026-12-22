@@ -6,6 +6,19 @@ _surubash_file=$SURUBASH_STATUS
 # Fora do ambiente, um shell aberto dentro deste não se passa por ele. A interface
 # também usa isto para saber que o processo ainda é o shell que carregou este arquivo.
 unset SURUBASH_STATUS
+_surubash_bin=${SURUBASH_BIN-}
+
+# Abre o Claude com os hooks do programa. Os aliases e as funções do usuário vêm depois
+# e prevalecem. Com `function`, um alias não troca o nome definido aqui.
+if ! typeset -f claude > /dev/null; then
+  function claude {
+    if [[ -x $_surubash_bin ]]; then
+      "$_surubash_bin" --claude "$@"
+    else
+      command claude "$@"
+    fi
+  }
+fi
 
 _surubash_long=1000 # Centésimos de segundo. É o LONG_TASK de src/alert.rs.
 
@@ -30,6 +43,13 @@ _surubash_read() {
     last_start last_end last_code last_command long < "$_surubash_file"
 }
 
+# Diz se o comando iniciado em $1 abriu o Claude. Ver src/agent.rs.
+_surubash_is_agent() {
+  local record= agent=${_surubash_file%/*/*}/agent/${_surubash_file##*/}
+  { IFS= builtin read -r record < "$agent"; } 2> /dev/null
+  [[ $record == *"\"command\":\"$1\""* ]]
+}
+
 _surubash_start() {
   _surubash_is_open || return 0
   local command=${1:0:200} now rest
@@ -50,7 +70,12 @@ _surubash_end() {
   if [[ -n $run_start ]]; then
     _surubash_now
     if ((10#${now/./} - 10#${run_start/./} >= _surubash_long)); then
-      long="$run_start"$'\x1f'"$now"$'\x1f'"$1"$'\x1f'"$run_command"
+      if _surubash_is_agent "$run_start"; then
+        # O Claude avisa a cada turno. O traço diz que não houve outra tarefa longa.
+        long=${long:--}
+      else
+        long="$run_start"$'\x1f'"$now"$'\x1f'"$1"$'\x1f'"$run_command"
+      fi
     fi
     _surubash_write "$$" "" "" "$run_start" "$now" "$1" "$run_command" ${long:+"$long"}
   elif [[ $pid != "$$" ]]; then

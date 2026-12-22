@@ -1,4 +1,5 @@
-//! Notificação e destaque dos terminais cuja tarefa longa terminou.
+//! Notificação e destaque dos terminais cuja tarefa longa ou turno do Claude terminou, e
+//! dos agentes que esperam a pessoa.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -7,9 +8,10 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 
 use super::{Terminal, Window};
-use crate::alert::{self, Change, Outcome};
+use crate::agent::{self, Agent};
+use crate::alert::{self, Change, Outcome, Tracker};
 use crate::session;
-use crate::status::{self, Finished, clock};
+use crate::status::{self, Finished, Status, clock};
 
 const OPEN: &str = "open-terminal";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
@@ -83,31 +85,84 @@ impl Window {
         self.window.is_active() && self.selected().is_some_and(|terminal| terminal.id == id)
     }
 
-    /// Chamada quando o shell grava o estado, antes de atualizar a linha.
+    /// Chamada quando o shell ou o Claude grava o estado, antes de atualizar a linha.
     pub(super) fn check_alert(&self, id: &str) {
-        let dir = session::data_dir();
-        let (Some(terminal), Some(task)) = (self.find(id), status::last_long(&dir, id)) else {
+        let Some(terminal) = self.find(id) else {
             return;
         };
+        let dir = session::data_dir();
         let in_focus = self.is_in_focus(id);
-        let mut alerts = self.alerts.borrow_mut();
-        let tracker = alerts.entry(id.to_owned()).or_default();
-        let change = tracker.update(task, in_focus, |task| alert::is_seen(&dir, id, task));
-        drop(alerts);
-        match change {
-            None => return,
-            Some(Change::Highlight) => {}
-            Some(Change::Seen) => self.save_seen(id),
-            Some(Change::Notify(task, outcome)) => self.notify(&terminal, &task, outcome),
+        self.check_waiting(&terminal, in_focus);
+        let key = alert::agent_key(id);
+        let mut all = self.alerts.borrow_mut();
+        let alerts = all.entry(id.to_owned()).or_default();
+        let sources = [
+            (&mut alerts.shell, id, status::last_long(&dir, id)),
+            (&mut alerts.agent, &key, agent::last_long(&dir, id)),
+        ];
+        let changes = sources.map(|(tracker, key, task)| {
+            let change = tracker.update(task?, in_focus, |task| alert::is_seen(&dir, key, task));
+            if change == Some(Change::Seen) {
+                save_seen(tracker, key);
+            }
+            change
+        });
+        drop(all);
+        if changes.iter().all(Option::is_none) {
+            return;
+        }
+        for change in changes.into_iter().flatten() {
+            if let Change::Notify(task, outcome) = change {
+                let (title, body) = describe(&terminal.label.text(), &task, outcome);
+                self.notify(id, &title, &body);
+            }
         }
         self.update_headers();
     }
 
-    pub(super) fn highlight(&self, id: &str) -> Option<Outcome> {
-        self.alerts.borrow().get(id)?.highlight()
+    /// Avisa assim que o Claude passa a esperar a pessoa, seja qual for a duração. Ao
+    /// reabrir o programa, só há o destaque.
+    fn check_waiting(&self, terminal: &Terminal, in_focus: bool) {
+        let id = &terminal.id;
+        let waiting = Self::agent(terminal).and_then(|agent| agent.waiting);
+        let mut all = self.alerts.borrow_mut();
+        let alerts = all.entry(id.clone()).or_default();
+        let before = alerts.waiting.replace(waiting);
+        drop(all);
+        if before == Some(waiting) {
+            return;
+        }
+        if before.flatten().is_some() {
+            self.withdraw(id);
+        }
+        if before.is_some() && waiting.is_some() && !in_focus {
+            let title = format!("{}: Claude", terminal.label.text());
+            self.notify(id, &title, "Esperando a sua resposta");
+        }
+        self.update_headers();
     }
 
-    /// Tira o destaque do terminal selecionado, se a pessoa o tem à vista.
+    /// O Claude aberto agora no terminal.
+    pub(super) fn agent(terminal: &Terminal) -> Option<Agent> {
+        let dir = session::data_dir();
+        let status = Status::read(&dir, &terminal.id);
+        Agent::read(&dir, &terminal.id, status.as_ref())
+    }
+
+    pub(super) fn highlight(&self, id: &str) -> Option<Outcome> {
+        let all = self.alerts.borrow();
+        let alerts = all.get(id)?;
+        let waiting = alerts.waiting.flatten().map(|_| Outcome::Waiting);
+        let ended = [alerts.shell.highlight(), alerts.agent.highlight()];
+        let outcomes: Vec<_> = waiting
+            .into_iter()
+            .chain(ended.into_iter().flatten())
+            .collect();
+        alert::summary(&outcomes).map(|(outcome, _)| outcome)
+    }
+
+    /// Tira o destaque do terminal selecionado, se a pessoa o tem à vista. O de quem
+    /// espera uma resposta só sai com ela.
     pub(super) fn see_selected(self: &Rc<Self>) {
         if !self.used.get() || !self.window.is_active() {
             return;
@@ -115,16 +170,29 @@ impl Window {
         let Some(Terminal { id, .. }) = self.selected() else {
             return;
         };
-        let mut alerts = self.alerts.borrow_mut();
-        let was_highlighted = alerts.get_mut(&id).is_some_and(|tracker| tracker.open());
-        drop(alerts);
-        if !was_highlighted {
+        let mut all = self.alerts.borrow_mut();
+        let Some(alerts) = all.get_mut(&id) else {
             return;
+        };
+        let is_waiting = alerts.waiting.flatten().is_some();
+        let mut was_highlighted = false;
+        for (tracker, key) in [
+            (&mut alerts.shell, id.clone()),
+            (&mut alerts.agent, alert::agent_key(&id)),
+        ] {
+            if tracker.open() {
+                was_highlighted = true;
+                save_seen(tracker, &key);
+            }
         }
-        self.save_seen(&id);
-        self.withdraw(&id);
-        self.update_status(&id);
-        self.update_headers();
+        drop(all);
+        if was_highlighted || is_waiting {
+            self.withdraw(&id);
+        }
+        if was_highlighted {
+            self.update_status(&id);
+            self.update_headers();
+        }
     }
 
     pub(super) fn forget_alert(&self, id: &str) {
@@ -132,32 +200,27 @@ impl Window {
         self.withdraw(id);
     }
 
-    fn save_seen(&self, id: &str) {
-        let alerts = self.alerts.borrow();
-        let Some(tracker) = alerts.get(id) else {
-            return;
-        };
-        if let Err(error) = tracker.save_seen(&session::data_dir(), id) {
-            eprintln!("Não foi possível gravar que o aviso foi visto: {error}");
-        }
-    }
-
-    fn notify(&self, terminal: &Terminal, task: &Finished, outcome: Outcome) {
+    fn notify(&self, id: &str, title: &str, body: &str) {
         let Some(app) = self.window.application() else {
             return;
         };
-        let (title, body) = describe(&terminal.label.text(), task, outcome);
-        let notification = gio::Notification::new(&title);
-        notification.set_body(Some(&body));
-        let target = terminal.id.to_variant();
+        let notification = gio::Notification::new(title);
+        notification.set_body(Some(body));
+        let target = id.to_variant();
         notification.set_default_action_and_target_value(&format!("app.{OPEN}"), Some(&target));
-        app.send_notification(Some(&terminal.id), &notification);
+        app.send_notification(Some(id), &notification);
     }
 
     fn withdraw(&self, id: &str) {
         if let Some(app) = self.window.application() {
             app.withdraw_notification(id);
         }
+    }
+}
+
+fn save_seen(tracker: &Tracker, key: &str) {
+    if let Err(error) = tracker.save_seen(&session::data_dir(), key) {
+        eprintln!("Não foi possível gravar que o aviso foi visto: {error}");
     }
 }
 
@@ -170,8 +233,8 @@ fn describe(name: &str, task: &Finished, outcome: Outcome) -> (String, String) {
     };
     let time = clock(task.duration());
     let body = match outcome {
-        Outcome::Done => format!("Concluído em {time}"),
         Outcome::Failed(code) => format!("Erro {code} após {time}"),
+        _ => format!("Concluído em {time}"),
     };
     (title, body)
 }
