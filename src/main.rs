@@ -1,3 +1,4 @@
+mod alert;
 mod indicator;
 mod layout;
 mod session;
@@ -28,6 +29,7 @@ fn main() -> io::Result<glib::ExitCode> {
         return Ok(glib::ExitCode::SUCCESS);
     }
 
+    glib::set_application_name("Surubash");
     let app = gtk4::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| theme::load());
     app.connect_activate(window::open);

@@ -155,12 +155,15 @@ export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
       await until("programa encerrado", () => program.exitCode !== null);
     },
     pid: () => Number(execFileSync("pgrep", ["-x", "-g", String(program.pid), "surubash"])),
+    /** Endereço do barramento da janela aberta. */
+    bus() {
+      const environ = readFileSync(`/proc/${app.pid()}/environ`, "utf8").split("\0");
+      const name = "DBUS_SESSION_BUS_ADDRESS=";
+      return environ.find((item) => item.startsWith(name)).slice(name.length);
+    },
     /** Executa o programa de novo no barramento da janela aberta e devolve o código de saída. */
     async openAgain() {
-      const environ = readFileSync(`/proc/${app.pid()}/environ`, "utf8").split("\0");
-      const bus = environ.find((item) => item.startsWith("DBUS_SESSION_BUS_ADDRESS="));
-      const [name, ...address] = bus.split("=");
-      const second = run(BINARY, [], { [name]: address.join("=") });
+      const second = run(BINARY, [], { DBUS_SESSION_BUS_ADDRESS: app.bus() });
       await until("segunda execução encerrada", () => second.exitCode !== null);
       return second.exitCode;
     },
