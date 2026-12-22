@@ -3,13 +3,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { start, until } from "./app.mjs";
+import { ROW_HEIGHT, WINDOW_CLOSE, row, rowY, start, until } from "./app.mjs";
 import { startKwin } from "./kwin.mjs";
 
-const WINDOW_CLOSE = [994, 31];
 const TERMINAL = [600, 400];
 const LOG = "notificacoes.jsonl";
-const row = (index) => ({ x: 14, y: 104 + 38 * index, width: 175, height: 32 });
+const clip = (index) => ({ x: 14, y: rowY(index) - ROW_HEIGHT / 2, width: 175, height: ROW_HEIGHT });
 
 /** O barramento do teste inicia o serviço falso na primeira notificação, no lugar do serviço do sistema. */
 function fakeNotifications(dir) {
@@ -50,7 +49,7 @@ function helpers(app) {
 describe("avisos de tarefa longa", () => {
   let app, keyboard, mouse, ui;
   let first, second, short, grouped;
-  const image = async (index) => (await app.page.screenshot({ clip: row(index) })).toString("base64");
+  const image = async (index) => (await app.page.screenshot({ clip: clip(index) })).toString("base64");
   const surfaces = (expected) =>
     until(`${expected} janelas visíveis`, async () => (await app.surfaces()) === expected);
   const press = async (...keys) => {
@@ -160,7 +159,7 @@ describe("avisos de tarefa longa", () => {
 
   step("abrir o terminal tira o destaque e a notificação", async () => {
     const { id } = ui.notifications().find(({ body }) => body.startsWith("Concluído"));
-    await mouse.click(100, 158);
+    await mouse.click(...row(1));
     await until("visto", () => ui.isSeen(second));
     await until("notificação retirada", () => ui.isWithdrawn(id));
     await press("Control+Tab");

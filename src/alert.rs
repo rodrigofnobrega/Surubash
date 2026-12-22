@@ -42,9 +42,10 @@ impl Outcome {
         }
     }
 
+    /// Texto do ladrilho. A figura de concluída já diz tudo.
     pub fn symbol(self) -> &'static str {
         match self {
-            Self::Done => "✓",
+            Self::Done => "",
             Self::Failed(_) => "!",
         }
     }

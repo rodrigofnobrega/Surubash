@@ -1,0 +1,129 @@
+/* As cores vêm de claro.css ou escuro.css. Ver DESIGN.md. */
+
+window, dialog { background: @glaze; color: @text; }
+.dim-label { color: @text_muted; opacity: 1; }
+.numeric { font-feature-settings: "tnum"; }
+selection { background: @accent; color: @accent_text; }
+entry, searchentry { caret-color: @accent; }
+tooltip { background: none; }
+tooltip > contents, tooltip { color: @text; }
+tooltip > contents, tooltip.background { background: @glaze_raised; border: 1px solid @glaze_line; border-radius: 4px; }
+
+/* Botões e campos */
+button { border-radius: 4px; color: @text; background: @glaze_raised; border: 1px solid @field_line; box-shadow: none; text-shadow: none; }
+button:hover, button:checked { background: @glaze_hover; }
+button:active { background: @glaze_line; }
+button.flat, button.image-button { background: transparent; border-color: transparent; }
+button.flat:hover, button.image-button:hover { background: @glaze_hover; }
+button.suggested-action, button.default { background: @accent; border-color: @accent; color: @accent_text; }
+button.suggested-action:hover, button.default:hover { background: @accent_hover; }
+button:disabled { color: @text_muted; border-style: dashed; }
+entry { background: @glaze_raised; color: @text; border: 1px solid @field_line; border-radius: 4px; box-shadow: none; }
+entry > text > placeholder { color: @text_muted; opacity: 1; }
+entry image { color: @text_muted; }
+button:focus-visible, entry:focus-within, dropdown > button:focus-visible, row:focus-visible, modelbutton:focus-visible {
+  outline: 2px solid @accent; outline-offset: 1px;
+}
+entry:focus-within { outline-offset: -1px; }
+row:focus-visible, modelbutton:focus-visible { outline-offset: -3px; }
+
+/* Menus e diálogos */
+popover > contents { background: @glaze_raised; color: @text; border: 1px solid @glaze_line; border-radius: 6px; box-shadow: 0 3px 8px alpha(black, 0.22); }
+popover > arrow { background: @glaze_raised; border: 1px solid @glaze_line; }
+modelbutton { border-radius: 4px; color: @text; }
+modelbutton:hover, modelbutton:selected, popover listview > row:hover, popover listview > row:selected { background: @glaze_hover; color: @text; }
+
+window.message .message-area, window.message .dialog-vbox > box { margin-top: 12px; }
+window.message .dialog-action-area { margin: 12px; border-spacing: 8px; }
+window.message .dialog-action-area > button { border-radius: 4px; }
+
+modelbutton accelerator { color: @text_muted; opacity: 1; }
+
+/* Parede */
+headerbar { background: @wall_deep; color: @wall_text; border-bottom: none; box-shadow: none; }
+headerbar button { background: transparent; border-color: transparent; color: @wall_text; }
+headerbar button:hover { background: @wall_hover; }
+headerbar:backdrop { color: @wall_muted; }
+paned > separator { background: none; }
+paned > box { background: @wall; color: @wall_text; }
+paned > box > box button, .navigation-sidebar button { background: transparent; border-color: transparent; color: @wall_muted; }
+paned > box > box button:hover, .navigation-sidebar button:hover { background: @wall_hover; color: @wall_text; }
+paned > box button:focus-visible, headerbar button:focus-visible, .navigation-sidebar row:focus-visible { outline-color: @wall_text; }
+paned > box scrollbar { background: transparent; }
+paned > box scrollbar slider { background: @wall_line; }
+
+/* Linhas da barra lateral. A selecionada tem a cor do terminal que ela abre. */
+.navigation-sidebar { background: transparent; }
+.navigation-sidebar > row { color: @wall_text; border-radius: 4px; }
+.navigation-sidebar > row:hover { background: @wall_hover; }
+.navigation-sidebar > row:selected { background: @glaze; color: @text; }
+.navigation-sidebar > row:selected button { color: @text_muted; }
+.navigation-sidebar > row:selected button:hover { background: @glaze_hover; color: @text; }
+.navigation-sidebar > row:selected:focus-visible { outline-color: @accent; }
+row.terminal, row.group { min-height: 30px; padding: 0 2px 0 8px; margin: 1px 6px; }
+/* Fechar só aparece na linha em uso, para os estados ficarem à vista. */
+row.terminal button { opacity: 0; }
+row.terminal:hover button, row.terminal:selected button, row.terminal button:focus-visible { opacity: 1; }
+row.terminal button { min-height: 22px; min-width: 22px; padding: 0; }
+
+/* Ladrilho de estado: a figura muda com a classe da linha. */
+.tile { min-width: 13px; min-height: 13px; border-radius: 0; font-size: 10px; line-height: 13px; font-weight: 800; padding: 0; }
+.idle .tile { border: 1px solid @wall_muted; min-width: 11px; min-height: 11px; line-height: 11px; }
+.running .tile { background: @wall_running; border-radius: 13px 0 0 0; }
+.waiting .tile { background: @wall_waiting; color: @wall_waiting_text; }
+.done .tile { background: @wall_done; border-radius: 7px; }
+.failed .tile { background: @wall_failed; color: @wall_failed_text; border-radius: 7px 0 7px 0; }
+.note { color: @wall_muted; font-size: 0.88em; }
+.running .note { color: @wall_running; }
+.waiting .name, .done .name, .failed .name { font-weight: 700; }
+.waiting .note { color: @wall_waiting; font-weight: 700; }
+.done .note { color: @wall_done; }
+.failed .note { color: @wall_failed; }
+.navigation-sidebar > row.waiting { box-shadow: inset 0 0 0 1px @wall_waiting; }
+
+/* Os mesmos estados sobre o vidrado: linha selecionada e painel. */
+row:selected.idle .tile { border-color: @text_muted; }
+row:selected.running .tile, .status.running .tile { background: @running; }
+row:selected.waiting .tile { background: @waiting; color: @waiting_text; }
+row:selected.done .tile { background: @done; }
+row:selected.failed .tile, .status.failed .tile, .item.failed .tile { background: @failed; color: @failed_text; }
+row:selected .note { color: @text_muted; }
+row:selected.running .note { color: @running; }
+row:selected.waiting .note { color: @waiting; }
+row:selected.done .note { color: @done; }
+row:selected.failed .note, .status.failed, .item.failed .details { color: @failed; }
+
+/* Destino de um arrasto */
+.navigation-sidebar > row.drop-before { box-shadow: inset 0 2px currentColor; }
+.navigation-sidebar > row.drop-after { box-shadow: inset 0 -2px currentColor; }
+.navigation-sidebar > row.drop-into { box-shadow: inset 0 0 0 2px currentColor; }
+
+/* Grupo */
+row.group .name { font-weight: 700; }
+row.group .arrow, row.group .count, row.group .mark { color: @wall_muted; }
+row.group .alert { font-size: 0.88em; font-weight: 700; color: @wall_text; }
+
+/* Agente Claude: segunda linha, com o contexto */
+row.agent { min-height: 44px; }
+.context { font-size: 0.88em; color: @wall_muted; }
+.context.high { background: @wall_waiting; color: @wall_waiting_text; font-weight: 700; padding: 0 5px; border-radius: 2px; }
+row:selected .context { color: @text_muted; }
+row:selected .context.high { background: @waiting; color: @waiting_text; }
+
+/* Vazio e erro da página */
+.empty .title { font-size: 1.3em; font-weight: 700; }
+.empty .tile { min-width: 36px; min-height: 36px; border: 2px solid @accent; }
+
+/* Painel de skills e plugins */
+.panel list { background: transparent; }
+.panel .heading { font-size: 1.15em; font-weight: 700; }
+.panel scrolledwindow { border: none; border-top: 2px solid @accent; }
+.panel .item { color: @text; border-bottom: 1px solid @glaze_line; padding: 8px 6px; background: transparent; }
+.panel .item:hover { background: @glaze_sunken; }
+.panel .item .name { font-weight: 700; }
+.panel .item.inactive .name { font-weight: 400; color: @text_muted; }
+.panel .scope { color: @accent; font-size: 0.88em; }
+.panel .details { color: @text_muted; font-size: 0.92em; }
+.panel .status { padding: 4px 0; }
+
+vte-terminal { padding: 6px 8px; }

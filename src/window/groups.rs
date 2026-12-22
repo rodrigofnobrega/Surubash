@@ -7,6 +7,7 @@ use gtk4::{accessible, gdk, gio, glib, pango};
 
 use super::{Terminal, Window};
 use crate::alert::{self, Outcome};
+use crate::indicator::set_state;
 use crate::layout::{Group, Item, Place};
 use crate::session;
 
@@ -44,14 +45,21 @@ impl Header {
             .hexpand(true)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["heading", "name"])
+            .css_classes(["name"])
             .build();
-        let arrow = gtk4::Label::new(None);
-        let tile = gtk4::Label::builder().css_classes(["tile"]).build();
-        let alert = gtk4::Label::builder().css_classes(["numeric"]).build();
-        let mark = gtk4::Label::new(None);
-        let count = gtk4::Label::builder().css_classes(["numeric"]).build();
-        let content = gtk4::Box::builder().spacing(6).build();
+        let arrow = gtk4::Label::builder().css_classes(["arrow"]).build();
+        let tile = gtk4::Label::builder()
+            .valign(gtk4::Align::Center)
+            .css_classes(["tile"])
+            .build();
+        let alert = gtk4::Label::builder()
+            .css_classes(["alert", "numeric"])
+            .build();
+        let mark = gtk4::Label::builder().css_classes(["mark"]).build();
+        let count = gtk4::Label::builder()
+            .css_classes(["count", "numeric"])
+            .build();
+        let content = gtk4::Box::builder().spacing(8).build();
         content.append(&arrow);
         content.append(&name);
         content.append(&tile);
@@ -61,6 +69,7 @@ impl Header {
         let row = gtk4::ListBoxRow::builder()
             .name(&group.id)
             .selectable(false)
+            .css_classes(["group"])
             .child(&content)
             .build();
         row.update_relation(&[accessible::Relation::LabelledBy(&[name.upcast_ref()])]);
@@ -89,13 +98,10 @@ impl Header {
         self.mark.set_text(if hides_selected { "◂" } else { "" });
         self.tile.set_visible(alert.is_some());
         self.alert.set_visible(alert.is_some());
-        for class in ["done", "failed"] {
-            self.row.remove_css_class(class);
-        }
+        set_state(&self.row, alert.map_or("", |(outcome, _)| outcome.class()));
         if let Some((outcome, total)) = alert {
             self.tile.set_text(outcome.symbol());
             self.alert.set_text(&total.to_string());
-            self.row.add_css_class(outcome.class());
         }
         let selected = hides_selected.then(|| "O terminal aberto está neste grupo".to_owned());
         let alert = alert.map(|(outcome, total)| describe_alert(outcome, total));
