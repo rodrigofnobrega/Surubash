@@ -1,6 +1,8 @@
+mod alerts;
 mod groups;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -10,6 +12,7 @@ use gtk4::{accessible, gdk, gio, glib, pango};
 use vte4::prelude::*;
 
 use self::groups::Header;
+use crate::alert::Tracker;
 use crate::indicator::Indicator;
 use crate::layout::{Item, Layout, Place};
 use crate::restore;
@@ -63,6 +66,9 @@ struct Window {
     monitor: Option<gio::FileMonitor>,
     /// O temporizador dos cronômetros está ligado.
     ticking: Cell<bool>,
+    alerts: RefCell<HashMap<String, Tracker>>,
+    /// Alguém já teclou ou clicou nesta janela.
+    used: Cell<bool>,
 }
 
 pub fn open(app: &gtk4::Application) {
@@ -77,6 +83,7 @@ pub fn open(app: &gtk4::Application) {
     ui.connect_list();
     ui.connect_groups();
     ui.connect_status();
+    ui.connect_alerts(app);
 
     let dir = session::data_dir();
     let (mut state, unreadable) = State::load(&dir);
@@ -205,6 +212,8 @@ impl Window {
             lost: RefCell::default(),
             monitor: monitor_status(),
             ticking: Cell::default(),
+            alerts: RefCell::default(),
+            used: Cell::default(),
         }
     }
 
@@ -254,6 +263,7 @@ impl Window {
             ui.pages
                 .set_visible_child_name(page.as_deref().unwrap_or(EMPTY_PAGE));
             ui.update_headers();
+            ui.see_selected();
         });
         let ui = self.clone();
         self.list.connect_row_activated(move |_, row| {
@@ -304,6 +314,7 @@ impl Window {
     }
 
     fn update_status(self: &Rc<Self>, id: &str) {
+        self.check_alert(id);
         let next = self.refresh(id);
         if let Some(delay) = next.filter(|_| !self.ticking.replace(true)) {
             self.schedule_tick(delay);
@@ -314,7 +325,8 @@ impl Window {
     /// para o cronômetro mudar, se houver um.
     fn refresh(&self, id: &str) -> Option<Duration> {
         let status = Status::read(&session::data_dir(), id);
-        self.find(id)?.indicator.show(status.as_ref())
+        let highlight = self.highlight(id);
+        self.find(id)?.indicator.show(status.as_ref(), highlight)
     }
 
     /// Só há temporizador enquanto algum terminal processa.
@@ -381,6 +393,7 @@ impl Window {
             .hexpand(true)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["name"])
             .build();
         let close = icon_button("window-close-symbolic", "Fechar terminal");
         let content = gtk4::Box::builder().spacing(6).build();
@@ -390,7 +403,7 @@ impl Window {
         let indicator = Indicator::new(&row);
         content.append(&indicator.icon);
         content.append(&label);
-        content.append(&indicator.time);
+        content.append(&indicator.note);
         content.append(&close);
         groups::make_draggable(&row, &label);
 
@@ -577,6 +590,7 @@ impl Window {
             self.layout.borrow_mut().remove_terminal(id);
         }
         self.terminals.borrow_mut().retain(|item| item.id != id);
+        self.forget_alert(id);
         let (terminal, _) = &order[index];
         self.list.remove(&terminal.row);
         self.pages.remove(&terminal.view);
@@ -606,6 +620,9 @@ fn load_css(window: &gtk4::ApplicationWindow) {
     let css = gtk4::CssProvider::new();
     css.load_from_data(
         ".navigation-sidebar row:selected button { color: inherit; }
+        row.done label.name, row.failed label.name { font-weight: 700; }
+        row.done label.tile { color: @success_color; }
+        row.failed label.tile { color: @error_color; }
         row.drop-before { box-shadow: inset 0 2px currentColor; }
         row.drop-after { box-shadow: inset 0 -2px currentColor; }
         row.drop-into { box-shadow: inset 0 0 0 2px currentColor; }",

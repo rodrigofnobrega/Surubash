@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::alert::LONG_TASK;
+
 pub const DIR: &str = "status";
 /// Variável com o caminho do arquivo. A integração a tira do ambiente ao carregar.
 pub const VARIABLE: &str = "SURUBASH_STATUS";
@@ -25,7 +27,7 @@ pub struct Running {
     pub command: String,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Finished {
     pub start: Duration,
     pub end: Duration,
@@ -46,6 +48,13 @@ impl Status {
         let (pid, status) = parse(&String::from_utf8_lossy(&content))?;
         (has_integration(pid) && !has_nested_shell(pid)).then_some(status)
     }
+}
+
+/// Última tarefa longa terminada, mesmo que comandos curtos tenham rodado depois. Vale
+/// ainda que o shell não exista mais. `None` se não há um estado completo no arquivo.
+pub fn last_long(dir: &Path, id: &str) -> Option<Option<Finished>> {
+    let content = fs::read(path(dir, id)).ok()?;
+    parse_long(&String::from_utf8_lossy(&content))
 }
 
 pub fn path(dir: &Path, id: &str) -> PathBuf {
@@ -77,6 +86,26 @@ fn parse(content: &str) -> Option<(u32, Status)> {
     });
     let last = finished(last);
     Some((pid.parse().ok()?, Status { running, last }))
+}
+
+/// Os campos 8 a 11 só existem depois da primeira tarefa longa. Um shell aberto por uma
+/// versão anterior do programa nunca os grava, e nele só resta o último comando.
+fn parse_long(content: &str) -> Option<Option<Finished>> {
+    let fields: Vec<&str> = content.strip_suffix('\n')?.split('\x1f').collect();
+    let last = fields.get(3..)?;
+    let long = last.get(4..).and_then(finished);
+    let long = long.or_else(|| finished(last));
+    Some(long.filter(|task| task.duration() >= LONG_TASK))
+}
+
+/// Tira o processo do shell e o comando em execução, que não valem depois que a máquina
+/// reinicia. O que já terminou fica: os dois instantes são da mesma contagem.
+pub fn without_shell(content: &str) -> String {
+    let ended = content
+        .ends_with('\n')
+        .then(|| content.splitn(4, '\x1f').nth(3));
+    let ended = ended.flatten();
+    ended.map_or_else(String::new, |ended| format!("\x1f\x1f\x1f{ended}"))
 }
 
 fn finished(fields: &[&str]) -> Option<Finished> {
@@ -174,6 +203,35 @@ mod tests {
         }
         let invalid = "7\x1fNaN\x1f\x1f-1\x1finf\x1fx\x1f\n";
         assert_eq!(status(invalid), Some(Status::default()));
+    }
+
+    #[test]
+    fn le_a_ultima_tarefa_longa() {
+        let code = |line: &str| parse_long(line).map(|task| task.map(|task| task.code));
+        assert_eq!(code("7\x1f\x1f\x1f\x1f\x1f\x1f\n"), Some(None));
+        let short = "7\x1f\x1f\x1f1.00\x1f3.00\x1f1\x1fls";
+        assert_eq!(code(&format!("{short}\n")), Some(None));
+        let both = format!("{short}\x1f1.00\x1f11.00\x1f2\x1f\n");
+        assert_eq!(code(&both), Some(Some(2)));
+        // Os campos novos não atrapalham a leitura do último comando.
+        assert_eq!(parse(&both), parse(&format!("{short}\n")));
+        let old = "7\x1f\x1f\x1f1.00\x1f11.00\x1f3\x1fmake\n";
+        assert_eq!(code(old), Some(Some(3)), "formato anterior");
+        for partial in ["", "\n", &both[..both.len() - 1]] {
+            assert_eq!(code(partial), None);
+        }
+    }
+
+    #[test]
+    fn sem_o_shell_so_resta_o_que_terminou() {
+        let ended = "1.00\x1f11.00\x1f2\x1fmake\x1f1.00\x1f11.00\x1f2\x1fmake\n";
+        let clean = without_shell(&format!("7\x1f90.00\x1fvim\x1f{ended}"));
+        assert_eq!(clean, format!("\x1f\x1f\x1f{ended}"));
+        assert_eq!(parse(&clean), None);
+        assert_eq!(parse_long(&clean).unwrap().unwrap().code, 2);
+        for partial in ["", "\n", "7\x1f90.00\x1fvim\x1f1.00"] {
+            assert_eq!(without_shell(partial), "");
+        }
     }
 
     #[test]

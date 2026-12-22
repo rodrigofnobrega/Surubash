@@ -351,7 +351,7 @@ describe("grupos de terminais", () => {
     await surfaces(1);
 
     await closeWindow();
-    await reopen();
+    await app.open();
     await becomes("api[F] D G");
     assert.deepEqual(state(), { terminals, lost: [], layout });
     await app.screenshot("grupos-servidor-perdido");

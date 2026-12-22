@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::str::Chars;
 use std::time::Duration;
 
-use crate::{session, status};
+use crate::{alert, session, status};
 
 /// Pasta de cada terminal, com os bytes do caminho e nada mais.
 pub const FOLDERS: &str = "folder";
@@ -32,12 +32,12 @@ pub fn prepare(dir: &Path, id: &str) -> io::Result<()> {
         text.push('\n');
     }
     text.push_str(SEPARATOR);
-    // O estado do shell antigo tem o processo e os instantes de outra inicialização da
-    // máquina. O arquivo continua existindo: sem ele, o terminal conta como fechado.
-    session::private_file()
-        .write(true)
-        .truncate(true)
-        .open(status::path(dir, id))?;
+    // Sem a integração do shell, não há arquivo de estado.
+    let path = status::path(dir, id);
+    if let Ok(old) = fs::read(&path) {
+        let ended = status::without_shell(&String::from_utf8_lossy(&old));
+        session::write_private(&path, ended.as_bytes())?;
+    }
     session::private_file()
         .write(true)
         .truncate(true)
@@ -72,10 +72,9 @@ pub fn has_ended(dir: &Path, id: &str) -> bool {
     dir.join(ENDED).join(id).exists()
 }
 
-/// Tudo o que é gravado sobre um terminal. O estado vem primeiro: é por ele que o
-/// salvamento percebe, depois de gravar, que o terminal foi fechado.
-pub fn files(dir: &Path, id: &str) -> [PathBuf; 5] {
-    [status::DIR, "history", FOLDERS, DIR, ENDED].map(|sub| dir.join(sub).join(id))
+/// Tudo o que é gravado sobre um terminal, fora de `state.json`.
+pub fn files(dir: &Path, id: &str) -> [PathBuf; 6] {
+    [status::DIR, "history", FOLDERS, DIR, ENDED, alert::DIR].map(|sub| dir.join(sub).join(id))
 }
 
 /// As últimas linhas que cabem nos limites, sem o espaço vazio do fim da tela.

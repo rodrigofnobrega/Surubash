@@ -8,6 +8,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, thread};
 
+use crate::alert;
 use crate::restore;
 use crate::status::{self, Status};
 
@@ -28,7 +29,10 @@ pub fn home() -> PathBuf {
 
 pub fn install_assets(dir: &Path) -> io::Result<()> {
     let subs = ["shell", "history", status::DIR, restore::FOLDERS];
-    for sub in subs.into_iter().chain([restore::DIR, restore::ENDED]) {
+    for sub in subs
+        .into_iter()
+        .chain([restore::DIR, restore::ENDED, alert::DIR])
+    {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -107,9 +111,6 @@ struct Integration {
 /// O que faz o shell carregar `assets/shell`. Outros shells abrem sem nada disso.
 fn integration(dir: &Path, id: &str, shell: &str) -> io::Result<Integration> {
     let mut integration = Integration::default();
-    // Criado aqui, e não pelo shell, para ter a permissão certa com qualquer `umask`.
-    let status = status::path(dir, id);
-    private_file().append(true).open(&status)?;
     let files = dir.join("shell");
     match shell.rsplit('/').next() {
         Some("zsh") => integration.vars.extend([
@@ -125,6 +126,9 @@ fn integration(dir: &Path, id: &str, shell: &str) -> io::Result<Integration> {
         ]),
         _ => return Ok(integration),
     }
+    // Criado aqui, e não pelo shell, para ter a permissão certa com qualquer `umask`.
+    let status = status::path(dir, id);
+    private_file().append(true).open(&status)?;
     let var = format!("{}={}", status::VARIABLE, status.display());
     integration.vars.push(var);
     Ok(integration)
@@ -225,6 +229,7 @@ pub fn close(socket: &str, id: &str) -> io::Result<()> {
 
 /// Apaga tudo o que foi salvo de um terminal que não volta mais.
 pub fn forget(dir: &Path, id: &str) {
+    let _lock = lock_saves(dir);
     for file in restore::files(dir, id) {
         let _ = fs::remove_file(file);
     }
@@ -238,6 +243,14 @@ pub fn save_loop(dir: &Path, server: &str) -> io::Result<()> {
         thread::sleep(SAVE_INTERVAL);
     }
     Ok(())
+}
+
+/// A sessão termina antes de os arquivos serem apagados. Com a trava, um salvamento já
+/// começado acaba antes disso, e um novo não encontra mais a sessão.
+fn lock_saves(dir: &Path) -> io::Result<File> {
+    let lock = File::open(dir.join("history"))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 fn save_histories(dir: &Path, socket: &str) -> io::Result<bool> {
@@ -268,6 +281,7 @@ fn save_terminal(
     pane: &str,
     (alternate, history): (&str, &str),
 ) -> io::Result<()> {
+    let _lock = lock_saves(dir)?;
     let capture = |options: &[&str]| {
         let args = [&["capture-pane", "-peJ", "-t", pane], options].concat();
         tmux(socket, &args)
@@ -289,11 +303,6 @@ fn save_terminal(
     if let Some(folder) = current_dir(socket, id) {
         let path = dir.join(restore::FOLDERS).join(id);
         write_changed(&path, folder.as_os_str().as_bytes())?;
-    }
-    // O programa apaga o estado antes do resto: se sumiu, o terminal foi fechado
-    // durante a gravação, e os arquivos acima ficariam para sempre.
-    if !status::path(dir, id).exists() {
-        forget(dir, id);
     }
     Ok(())
 }
@@ -713,6 +722,28 @@ mod tests {
     }
 
     #[test]
+    fn comandos_curtos_nao_apagam_a_ultima_tarefa_longa() {
+        for shell in ["bash", "zsh"] {
+            let terminal = Integrated::open(&format!("longa-{shell}"), &[shell], &[(".zshrc", "")]);
+            let content = || {
+                let path = status::path(&terminal.server.dir, &terminal.id);
+                fs::read_to_string(path).unwrap()
+            };
+            terminal.wait_idle();
+            // Um décimo de segundo, para não esperar dez.
+            terminal.run("_surubash_long=10");
+            assert_eq!(content().split('\x1f').count(), 7);
+            terminal.run("sleep 0.2; (exit 4)");
+            terminal.run("_surubash_long=1000");
+            terminal.run("true");
+            let content = content();
+            let fields: Vec<&str> = content.trim_end().split('\x1f').collect();
+            assert_eq!(fields[5..7], ["0", "true"]);
+            assert_eq!(fields[9..], ["4", "sleep 0.2; (exit 4)"], "{shell}");
+        }
+    }
+
+    #[test]
     fn shell_morto_no_meio_do_comando_nao_fica_processando() {
         for (shell, files) in [("zsh", ZSH_FILES), ("bash", BASH_FILES)] {
             let terminal = Integrated::open(&format!("{shell}-morto"), &[shell], files);
@@ -977,15 +1008,15 @@ mod tests {
             assert!(terminal.save().contains("\x1b[31mverm"));
             let saved = dir.join(restore::FOLDERS).join(&terminal.id);
             assert_eq!(fs::read(&saved).unwrap(), folder.as_os_str().as_bytes());
+            let last = Status::read(&dir, &terminal.id);
+            assert!(last.as_ref().is_some_and(|status| status.last.is_some()));
             terminal.kill_server();
 
             for round in 1..=2 {
                 terminal.start("outro", &["cat".into()]);
                 let before = fs::read(dir.join("history").join(&terminal.id)).unwrap();
                 terminal.restore();
-                // Os instantes do último comando eram de antes de a máquina reiniciar.
-                let status = Status::read(&dir, &terminal.id);
-                assert_eq!(status, Some(Status::default()));
+                assert_eq!(Status::read(&dir, &terminal.id), last);
                 // Antes de o tmux ler tudo, o arquivo salvo não pode mudar.
                 assert_eq!(terminal.save().as_bytes(), before);
                 terminal.wait_replayed();
@@ -1040,9 +1071,32 @@ mod tests {
     #[test]
     fn fechar_durante_o_salvamento_nao_deixa_historico() {
         let terminal = Restored::new("fechado", "bash");
-        terminal.open();
-        fs::remove_file(status::path(&terminal.server.dir, &terminal.id)).unwrap();
-        assert_eq!(terminal.save(), "");
+        let Server { dir, socket } = &terminal.server;
+        for _ in 0..5 {
+            terminal.open();
+            let closed = std::sync::atomic::AtomicBool::new(false);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !closed.load(std::sync::atomic::Ordering::Relaxed) {
+                        save_histories(dir, socket).unwrap();
+                    }
+                });
+                wait_until("histórico", || {
+                    dir.join("history").join(&terminal.id).exists()
+                });
+                close(socket, &terminal.id).unwrap();
+                forget(dir, &terminal.id);
+                closed.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            let left = restore::files(dir, &terminal.id);
+            assert!(!left.iter().any(|file| file.exists()));
+            let old = scope(&terminal.id);
+            wait_until("escopo encerrado", || {
+                let args = ["--user", "--quiet", "is-active", &old];
+                let status = Command::new("systemctl").args(args).status();
+                !status.unwrap().success()
+            });
+        }
     }
 
     #[test]
