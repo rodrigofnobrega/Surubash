@@ -24,7 +24,7 @@ const LIGHT: Theme = Theme {
 const DARK: Theme = Theme {
     colors: include_str!("../assets/theme/escuro.css"),
     ansi: [
-        "#5C6475", "#F0806F", "#6FCB95", "#E0B341", "#7FA4F2", "#CF93E0", "#5EC4CF", "#C9CFDB",
+        "#5C6475", "#E0685A", "#45A872", "#B88A1E", "#6390EA", "#BC77D0", "#3AA3AF", "#C9CFDB",
         "#8C95A8", "#FF9F90", "#8FE6B4", "#FFCF4A", "#A6C0F8", "#E2B0EF", "#86DDE6", "#F5F7FB",
     ],
 };

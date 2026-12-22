@@ -24,6 +24,7 @@ entry image { color: @text_muted; }
 button:focus-visible, entry:focus-within, dropdown > button:focus-visible, row:focus-visible, modelbutton:focus-visible {
   outline: 2px solid @accent; outline-offset: 1px;
 }
+entry:focus-within { outline-offset: -1px; }
 row:focus-visible, modelbutton:focus-visible { outline-offset: -3px; }
 
 /* Menus e diálogos */
@@ -32,12 +33,18 @@ popover > arrow { background: @glaze_raised; border: 1px solid @glaze_line; }
 modelbutton { border-radius: 4px; color: @text; }
 modelbutton:hover, modelbutton:selected, popover listview > row:hover, popover listview > row:selected { background: @glaze_hover; color: @text; }
 
+window.message .message-area, window.message .dialog-vbox > box { margin-top: 12px; }
+window.message .dialog-action-area { margin: 12px; border-spacing: 8px; }
+window.message .dialog-action-area > button { border-radius: 4px; }
+
+modelbutton accelerator { color: @text_muted; opacity: 1; }
+
 /* Parede */
 headerbar { background: @wall_deep; color: @wall_text; border-bottom: none; box-shadow: none; }
 headerbar button { background: transparent; border-color: transparent; color: @wall_text; }
 headerbar button:hover { background: @wall_hover; }
 headerbar:backdrop { color: @wall_muted; }
-paned > separator { background: @wall_deep; }
+paned > separator { background: none; }
 paned > box { background: @wall; color: @wall_text; }
 paned > box > box button, .navigation-sidebar button { background: transparent; border-color: transparent; color: @wall_muted; }
 paned > box > box button:hover, .navigation-sidebar button:hover { background: @wall_hover; color: @wall_text; }
@@ -54,12 +61,14 @@ paned > box scrollbar slider { background: @wall_line; }
 .navigation-sidebar > row:selected button:hover { background: @glaze_hover; color: @text; }
 .navigation-sidebar > row:selected:focus-visible { outline-color: @accent; }
 row.terminal, row.group { min-height: 30px; padding: 0 2px 0 8px; margin: 1px 6px; }
-row.terminal.grouped { margin-left: 20px; }
+/* Fechar só aparece na linha em uso, para os estados ficarem à vista. */
+row.terminal button { opacity: 0; }
+row.terminal:hover button, row.terminal:selected button, row.terminal button:focus-visible { opacity: 1; }
 row.terminal button { min-height: 22px; min-width: 22px; padding: 0; }
 
 /* Ladrilho de estado: a figura muda com a classe da linha. */
-.tile { min-width: 13px; min-height: 13px; border-radius: 0; font-size: 0.8em; font-weight: 800; padding: 0; }
-.idle .tile { border: 1px solid @wall_muted; min-width: 11px; min-height: 11px; }
+.tile { min-width: 13px; min-height: 13px; border-radius: 0; font-size: 10px; line-height: 13px; font-weight: 800; padding: 0; }
+.idle .tile { border: 1px solid @wall_muted; min-width: 11px; min-height: 11px; line-height: 11px; }
 .running .tile { background: @wall_running; border-radius: 13px 0 0 0; }
 .waiting .tile { background: @wall_waiting; color: @wall_waiting_text; }
 .done .tile { background: @wall_done; border-radius: 7px; }
@@ -84,9 +93,14 @@ row:selected.waiting .note { color: @waiting; }
 row:selected.done .note { color: @done; }
 row:selected.failed .note, .status.failed, .item.failed .details { color: @failed; }
 
+/* Destino de um arrasto */
+.navigation-sidebar > row.drop-before { box-shadow: inset 0 2px currentColor; }
+.navigation-sidebar > row.drop-after { box-shadow: inset 0 -2px currentColor; }
+.navigation-sidebar > row.drop-into { box-shadow: inset 0 0 0 2px currentColor; }
+
 /* Grupo */
 row.group .name { font-weight: 700; }
-row.group .arrow, row.group .count { color: @wall_muted; }
+row.group .arrow, row.group .count, row.group .mark { color: @wall_muted; }
 row.group .alert { font-size: 0.88em; font-weight: 700; color: @wall_text; }
 
 /* Agente Claude: segunda linha, com o contexto */
@@ -98,7 +112,7 @@ row:selected .context.high { background: @waiting; color: @waiting_text; }
 
 /* Vazio e erro da página */
 .empty .title { font-size: 1.3em; font-weight: 700; }
-.empty .tile { min-width: 40px; min-height: 40px; background: @accent; }
+.empty .tile { min-width: 36px; min-height: 36px; border: 2px solid @accent; }
 
 /* Painel de skills e plugins */
 .panel list { background: transparent; }

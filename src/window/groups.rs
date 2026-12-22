@@ -40,12 +40,14 @@ impl Header {
             .hexpand(true)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["heading"])
+            .css_classes(["name"])
             .build();
-        let arrow = gtk4::Label::new(None);
-        let mark = gtk4::Label::new(None);
-        let count = gtk4::Label::builder().css_classes(["numeric"]).build();
-        let content = gtk4::Box::builder().spacing(6).build();
+        let arrow = gtk4::Label::builder().css_classes(["arrow"]).build();
+        let mark = gtk4::Label::builder().css_classes(["mark"]).build();
+        let count = gtk4::Label::builder()
+            .css_classes(["count", "numeric"])
+            .build();
+        let content = gtk4::Box::builder().spacing(8).build();
         content.append(&arrow);
         content.append(&name);
         content.append(&mark);
@@ -53,6 +55,7 @@ impl Header {
         let row = gtk4::ListBoxRow::builder()
             .name(&group.id)
             .selectable(false)
+            .css_classes(["group"])
             .child(&content)
             .build();
         row.update_relation(&[accessible::Relation::LabelledBy(&[name.upcast_ref()])]);

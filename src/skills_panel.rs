@@ -118,6 +118,7 @@ impl Panel {
         let columns = gtk4::Box::builder()
             .spacing(12)
             .homogeneous(true)
+            .margin_top(8)
             .vexpand(true)
             .build();
         columns.append(&skills.root);
@@ -371,9 +372,14 @@ impl Column {
         self.title.set_text(title);
         self.list
             .update_property(&[accessible::Property::Label(title)]);
+        // Uma falha já explica por que a lista está vazia.
+        let failed = items.is_empty() && matches!(notice, Notice::Failed(_));
+        let placeholder = match failed {
+            true => "",
+            false => "Nenhum item para mostrar",
+        };
+        self.placeholder.set_text(placeholder);
         self.set_notice(notice);
-        self.placeholder
-            .set_text("Nada aqui com este nome e escopo");
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }

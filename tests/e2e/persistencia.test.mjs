@@ -3,9 +3,8 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
-import { start, until } from "./app.mjs";
+import { WINDOW_CLOSE, start, until } from "./app.mjs";
 
-const WINDOW_CLOSE = [994, 31];
 const TITLE = [500, 25];
 const TERMINAL = [600, 400];
 // Sem o cronômetro, que fica à direita dos nomes e muda a cada segundo.

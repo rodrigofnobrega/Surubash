@@ -133,7 +133,7 @@ No painel de skills e plugins, F5 atualiza, Enter mostra a descrição inteira d
 ### Estado do shell
 Uma integração carregada só nos terminais do programa informa início, fim, duração e código de saída de cada comando. Há suporte a zsh e bash. Em outros shells, o terminal funciona sem indicador de estado.
 
-A barra lateral mostra `●` e um cronômetro enquanto um comando roda, e `○` quando o shell está parado. A dica da linha traz o texto do comando e a duração e o código de saída do último.
+A barra lateral mostra um ladrilho para cada estado, descrito no `DESIGN.md`, e um cronômetro enquanto um comando roda. A dica da linha traz o texto do comando e a duração e o código de saída do último.
 
 O shell grava uma linha em `status/<id>`, substituída no início e no fim de cada comando. Cada terminal tem o seu arquivo, então não há gravação concorrente nem crescimento. O programa cria o arquivo com `0600` e o apaga junto com o terminal; o shell nunca o recria. Os campos são separados por `\x1f`:
 

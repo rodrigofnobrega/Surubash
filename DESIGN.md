@@ -20,7 +20,7 @@ Use sempre os nomes, nunca o valor. `wall_*` vale sobre a parede; os demais, sob
 | Nome | Claro | Escuro | Uso |
 |---|---|---|---|
 | `wall` | `#1B4494` | `#142C63` | Barra lateral |
-| `wall_deep` | `#153878` | `#0F2250` | Barra de título e divisória |
+| `wall_deep` | `#153878` | `#0F2250` | Barra de título |
 | `wall_hover` | `#2A54A6` | `#1E3B7D` | Ponteiro sobre linha ou botão |
 | `wall_text` / `wall_muted` | `#FFFFFF` / `#C9D8F6` | `#F1F5FF` / `#AFC1EA` | Nome / texto de apoio |
 | `wall_running` | `#FFFFFF` | `#FFFFFF` | Processando |
@@ -39,7 +39,7 @@ O amarelo pertence ao que espera pela pessoa. Não o use para mais nada além do
 `cargo test theme` calcula o contraste de cada par: 4,5:1 nos textos e 3:1 na borda dos campos. Um par novo em `base.css` entra também nesse teste.
 
 ### Terminal
-A paleta de 16 cores está em `src/theme.rs`, uma por tema. Sobre o fundo do terminal, todas têm pelo menos 4,5:1, exceto a que se confunde com ele (0 no escuro, 15 no claro), com 3:1, porque os programas também a usam como fundo.
+A paleta de 16 cores está em `src/theme.rs`, uma por tema. Sobre o fundo do terminal, todas têm pelo menos 4,5:1, exceto a que se confunde com ele (0 no escuro, 15 no claro), com 3:1, porque os programas também a usam como fundo. A seleção de texto inverte texto e fundo.
 
 ### Tema claro e escuro
 Vale a preferência do sistema, inclusive se ela mudar com o programa aberto. O GTK 4.20 ou mais novo a recebe do portal (`gtk-interface-color-scheme`). Antes dele, vale `gtk-application-prefer-dark-theme`, que o KDE grava no `settings.ini`. A base é sempre o tema padrão do GTK, e não o do sistema, para as medidas serem previsíveis.
@@ -57,6 +57,7 @@ Vale a preferência do sistema, inclusive se ela mudar com o programa aberto. O 
 - Linha da barra lateral: 30 px, mais 1 px de margem em cima e embaixo. Agente Claude: 44 px, por causa da segunda linha. Dentro de grupo, recuo de 18 px.
 - Cantos: 4 px em linhas, campos e botões; 6 px em menus. Ladrilhos têm cantos vivos, exceto onde a figura é o canto.
 - Só menus e diálogos têm sombra.
+- O botão de fechar só aparece na linha selecionada, sob o ponteiro ou com foco. O espaço dele fica reservado.
 - Nomes longos terminam em reticências. A nota à direita nunca é cortada.
 
 ## Estados do terminal
