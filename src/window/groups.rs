@@ -6,6 +6,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible, gdk, gio, glib, pango};
 
 use super::{Terminal, Window};
+use crate::alert::{self, Outcome};
 use crate::layout::{Group, Item, Place};
 use crate::session;
 
@@ -19,6 +20,9 @@ pub struct Header {
     row: gtk4::ListBoxRow,
     arrow: gtk4::Label,
     name: gtk4::Label,
+    /// Estado que mais importa entre os terminais escondidos, e quantos o têm.
+    tile: gtk4::Label,
+    alert: gtk4::Label,
     /// Avisa, com o grupo recolhido, algo sobre os terminais que ele esconde.
     mark: gtk4::Label,
     count: gtk4::Label,
@@ -40,14 +44,18 @@ impl Header {
             .hexpand(true)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["heading"])
+            .css_classes(["heading", "name"])
             .build();
         let arrow = gtk4::Label::new(None);
+        let tile = gtk4::Label::builder().css_classes(["tile"]).build();
+        let alert = gtk4::Label::builder().css_classes(["numeric"]).build();
         let mark = gtk4::Label::new(None);
         let count = gtk4::Label::builder().css_classes(["numeric"]).build();
         let content = gtk4::Box::builder().spacing(6).build();
         content.append(&arrow);
         content.append(&name);
+        content.append(&tile);
+        content.append(&alert);
         content.append(&mark);
         content.append(&count);
         let row = gtk4::ListBoxRow::builder()
@@ -61,18 +69,39 @@ impl Header {
             row,
             arrow,
             name,
+            tile,
+            alert,
             mark,
             count,
         }
     }
 
-    fn show(&self, group: &Group, count: usize, hides_selected: bool) {
+    fn show(
+        &self,
+        group: &Group,
+        count: usize,
+        hides_selected: bool,
+        alert: Option<(Outcome, usize)>,
+    ) {
         self.arrow.set_text(if group.collapsed { "▸" } else { "▾" });
         self.name.set_text(&group.name);
         self.count.set_text(&count.to_string());
         self.mark.set_text(if hides_selected { "◂" } else { "" });
-        let tooltip = hides_selected.then_some("O terminal aberto está neste grupo");
-        self.row.set_tooltip_text(tooltip);
+        self.tile.set_visible(alert.is_some());
+        self.alert.set_visible(alert.is_some());
+        for class in ["done", "failed"] {
+            self.row.remove_css_class(class);
+        }
+        if let Some((outcome, total)) = alert {
+            self.tile.set_text(outcome.symbol());
+            self.alert.set_text(&total.to_string());
+            self.row.add_css_class(outcome.class());
+        }
+        let selected = hides_selected.then(|| "O terminal aberto está neste grupo".to_owned());
+        let alert = alert.map(|(outcome, total)| describe_alert(outcome, total));
+        let notes: Vec<String> = alert.into_iter().chain(selected).collect();
+        let tooltip = (!notes.is_empty()).then(|| notes.join(". "));
+        self.row.set_tooltip_text(tooltip.as_deref());
         let terminals = match count {
             1 => "Grupo com 1 terminal".into(),
             count => format!("Grupo com {count} terminais"),
@@ -260,7 +289,11 @@ impl Window {
             let holds_selected = selected
                 .as_ref()
                 .is_some_and(|id| group.terminals.contains(id));
-            header.show(group, count, group.collapsed && holds_selected);
+            // Em um grupo aberto, as próprias linhas mostram o destaque.
+            let hidden = group.terminals.iter().filter(|_| group.collapsed);
+            let outcomes: Vec<_> = hidden.filter_map(|id| self.highlight(id)).collect();
+            let alert = alert::summary(&outcomes);
+            header.show(group, count, group.collapsed && holds_selected, alert);
         }
     }
 
@@ -565,6 +598,15 @@ fn is_covered(doomed: &[Doomed], confirmed: &[Doomed]) -> bool {
             .iter()
             .any(|(other, was_busy)| other == id && (*was_busy || !busy))
     })
+}
+
+fn describe_alert(outcome: Outcome, total: usize) -> String {
+    match (outcome, total) {
+        (Outcome::Done, 1) => "1 tarefa concluída, não vista".into(),
+        (Outcome::Done, _) => format!("{total} tarefas concluídas, não vistas"),
+        (Outcome::Failed(_), 1) => "1 tarefa com erro, não vista".into(),
+        (Outcome::Failed(_), _) => format!("{total} tarefas com erro, não vistas"),
+    }
 }
 
 fn describe(doomed: &[Doomed]) -> String {
