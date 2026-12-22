@@ -201,7 +201,7 @@ fn private_file() -> OpenOptions {
 
 /// Grava em um arquivo temporário e renomeia, para uma queda no meio da
 /// gravação não corromper a versão anterior.
-fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
     let temporary = path.with_added_extension("tmp");
     let mut file = private_file().write(true).truncate(true).open(&temporary)?;
     file.write_all(content)?;
