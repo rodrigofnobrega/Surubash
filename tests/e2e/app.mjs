@@ -31,7 +31,8 @@ function portIsOpen() {
   });
 }
 
-export async function start({ shell = "/bin/zsh" } = {}) {
+/** `prepare` recebe a pasta temporária e o ambiente, que pode alterar, antes de o programa abrir. */
+export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
   if (await portIsOpen()) {
     throw new Error(`porta ${PORT} em uso: escolha outro SURUBASH_E2E_DISPLAY`);
   }
@@ -56,6 +57,7 @@ export async function start({ shell = "/bin/zsh" } = {}) {
   };
   // Sem este arquivo, o zsh abre o assistente de primeira execução.
   writeFileSync(path.join(dir, ".zshrc"), "");
+  prepare(dir, env);
 
   const socketFile = path.join(env.XDG_RUNTIME_DIR, `broadway${DISPLAY + 1}.socket`);
   const log = openSync(path.join(dir, "log"), "a");
