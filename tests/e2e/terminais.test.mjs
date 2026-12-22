@@ -22,6 +22,16 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
     const surfaces = (expected) =>
       until(`${expected} janelas visíveis`, async () => (await app.surfaces()) === expected);
     const command = (id) => app.tmux("display", "-p", "-t", `=${id}:`, "#{pane_current_command}");
+    const cursorLine = (id) => {
+      const row = Number(app.tmux("display", "-p", "-t", `=${id}:`, "#{cursor_y}"));
+      return app.screen(id).split("\n")[row]?.trim() ?? "";
+    };
+    /** Descarta o texto digitado. O shell perde as teclas que chegam antes de ele tratar o sinal. */
+    const discardTyped = async (id) => {
+      const typed = cursorLine(id);
+      await keyboard.press("Control+C");
+      await until("prompt novo", () => ![typed, ""].includes(cursorLine(id)));
+    };
     const alive = (pid) => existsSync(`/proc/${pid}`);
     const sidebar = async () => {
       // Tira o ponteiro da barra, para o realce da linha não mudar a imagem.
@@ -133,7 +143,7 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
 
     step("não toma as teclas do shell e do Claude", async () => {
       const [id] = app.sessions();
-      await keyboard.press("Control+C");
+      await discardTyped(id);
       await keyboard.type("clear; stty raw -echo; echo pronto; head -c 13 | cat -v; stty sane\n");
       await until("leitura das teclas", () => app.screen(id).startsWith("pronto"));
       const keys = ["Control+C", "Control+R", "Control+T", "Control+W", "Alt+b", "Shift+Tab", "Tab", "F2"];
@@ -161,7 +171,7 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
       const ignoreSignals = "trap '' HUP TERM INT; echo $$ >> $1; for _ in $(seq 60); do sleep 1; done";
       const script = path.join(app.dir, "surdo.sh");
       writeFileSync(script, ignoreSignals);
-      await keyboard.press("Control+C");
+      await discardTyped(first);
       await keyboard.type(`(setsid sh ${script} ${app.dir}/pids &); sh ${script} ${app.dir}/pids\n`);
       const pids = () => app.read("pids").split("\n").filter(Boolean);
       await until("processos iniciados", () => pids().length === 2);
@@ -202,7 +212,7 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
 
     step("`exit` tira o terminal da lista, mesmo durante a troca de nome", async () => {
       const [first, second] = app.sessions();
-      await keyboard.press("Control+C");
+      await discardTyped(first);
       await keyboard.type(`until [ -e ${app.dir}/sair ]; do sleep 0.1; done; exit\n`);
       await keyboard.press("Control+Shift+R");
       await surfaces(2);
@@ -212,7 +222,7 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
       assert.ok(!app.sessions().includes(first));
       assert.equal(await app.typeAndFind("restante"), second);
 
-      await keyboard.press("Control+C");
+      await discardTyped(second);
       await keyboard.type("exit\n");
       await count(0);
       await settledSidebar();
