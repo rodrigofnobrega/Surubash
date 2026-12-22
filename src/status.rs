@@ -98,6 +98,16 @@ fn parse_long(content: &str) -> Option<Option<Finished>> {
     Some(long.filter(|task| task.duration() >= LONG_TASK))
 }
 
+/// Tira o processo do shell e o comando em execução, que não valem depois que a máquina
+/// reinicia. O que já terminou fica: os dois instantes são da mesma contagem.
+pub fn without_shell(content: &str) -> String {
+    let ended = content
+        .ends_with('\n')
+        .then(|| content.splitn(4, '\x1f').nth(3));
+    let ended = ended.flatten();
+    ended.map_or_else(String::new, |ended| format!("\x1f\x1f\x1f{ended}"))
+}
+
 fn finished(fields: &[&str]) -> Option<Finished> {
     let [start, end, code, command, ..] = fields else {
         return None;
@@ -209,6 +219,18 @@ mod tests {
         assert_eq!(code(old), Some(Some(3)), "formato anterior");
         for partial in ["", "\n", &both[..both.len() - 1]] {
             assert_eq!(code(partial), None);
+        }
+    }
+
+    #[test]
+    fn sem_o_shell_so_resta_o_que_terminou() {
+        let ended = "1.00\x1f11.00\x1f2\x1fmake\x1f1.00\x1f11.00\x1f2\x1fmake\n";
+        let clean = without_shell(&format!("7\x1f90.00\x1fvim\x1f{ended}"));
+        assert_eq!(clean, format!("\x1f\x1f\x1f{ended}"));
+        assert_eq!(parse(&clean), None);
+        assert_eq!(parse_long(&clean).unwrap().unwrap().code, 2);
+        for partial in ["", "\n", "7\x1f90.00\x1fvim\x1f1.00"] {
+            assert_eq!(without_shell(partial), "");
         }
     }
 

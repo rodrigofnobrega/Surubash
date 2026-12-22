@@ -1,14 +1,15 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, thread};
 
 use crate::alert;
+use crate::restore;
 use crate::status::{self, Status};
 
 pub const SOCKET: &str = "surubash";
@@ -27,19 +28,27 @@ pub fn home() -> PathBuf {
 }
 
 pub fn install_assets(dir: &Path) -> io::Result<()> {
-    for sub in ["shell", "history", status::DIR, alert::DIR] {
+    let subs = ["shell", "history", status::DIR, restore::FOLDERS];
+    for sub in subs
+        .into_iter()
+        .chain([restore::DIR, restore::ENDED, alert::DIR])
+    {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir.join(sub))?;
     }
-    let assets: [(&str, &[u8]); 4] = [
+    let assets: [(&str, &[u8]); 5] = [
         ("tmux.conf", include_bytes!("../assets/tmux.conf")),
         ("shell/.zshenv", include_bytes!("../assets/shell/.zshenv")),
         ("shell/bashrc", include_bytes!("../assets/shell/bashrc")),
         (
             "shell/integration.sh",
             include_bytes!("../assets/shell/integration.sh"),
+        ),
+        (
+            "shell/restore.sh",
+            include_bytes!("../assets/shell/restore.sh"),
         ),
     ];
     for (name, content) in assets {
@@ -71,10 +80,16 @@ pub fn list(socket: &str) -> io::Result<Vec<String>> {
 pub fn attach_command(socket: &str, dir: &Path, id: &str) -> io::Result<Vec<String>> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let integration = integration(dir, id, &shell)?;
+    let mut command = shell_command(&free_scope(dir, id), &shell);
+    command.extend(integration.args);
+    if restore::is_prepared(dir, id) {
+        command = restore::command(dir, id, command);
+    }
     let dir = dir.display();
     let mut argv = scope_command(&[]);
     argv.extend(["env", "-u", "TMUX", "-u", "VTE_VERSION"].map(String::from));
     argv.push(format!("SURUBASH_BIN={}", env::current_exe()?.display()));
+    argv.push(format!("SURUBASH_DATA={dir}"));
     argv.extend(["tmux", "-L", socket, "-f"].map(String::from));
     argv.push(format!("{dir}/tmux.conf"));
     argv.extend(["new-session", "-A", "-s", id].map(String::from));
@@ -83,8 +98,7 @@ pub fn attach_command(socket: &str, dir: &Path, id: &str) -> io::Result<Vec<Stri
     for var in integration.vars {
         argv.extend(["-e".into(), var]);
     }
-    argv.extend(shell_command(id, &shell));
-    argv.extend(integration.args);
+    argv.extend(command);
     Ok(argv)
 }
 
@@ -122,9 +136,9 @@ fn integration(dir: &Path, id: &str, shell: &str) -> io::Result<Integration> {
 
 /// O escopo próprio de cada terminal reúne todos os processos dele, inclusive os
 /// que saíram da árvore do shell, para que `close` alcance todos.
-fn shell_command(id: &str, shell: &str) -> Vec<String> {
+fn shell_command(scope: &str, shell: &str) -> Vec<String> {
     let mut argv = scope_command(&[
-        &format!("--unit={}", scope(id)),
+        &format!("--unit={scope}"),
         "--property=SendSIGHUP=yes",
         "--property=TimeoutStopSec=2",
     ]);
@@ -143,6 +157,21 @@ fn scope_command(options: &[&str]) -> Vec<String> {
 
 fn scope(id: &str) -> String {
     format!("surubash-{id}.scope")
+}
+
+/// Se o servidor caiu, processos desvinculados do shell antigo podem manter o escopo
+/// dele. O terminal restaurado usa outro nome, que `close` também alcança.
+fn free_scope(dir: &Path, id: &str) -> String {
+    let is_active = || {
+        let args = ["--user", "--quiet", "is-active", &scope(id)];
+        let status = Command::new("systemctl").args(args).status();
+        status.is_ok_and(|status| status.success())
+    };
+    if !restore::is_prepared(dir, id) || !is_active() {
+        return scope(id);
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    scope(&format!("{id}.{}", now.unwrap_or_default().as_millis()))
 }
 
 /// Pasta atual do programa em primeiro plano no terminal.
@@ -189,46 +218,100 @@ fn has_foreground_command(stat: &str) -> bool {
 /// Encerra o shell e todos os processos do terminal. O systemd envia SIGTERM e
 /// SIGHUP e, após o prazo do escopo, SIGKILL, mesmo que a janela já tenha fechado.
 pub fn close(socket: &str, id: &str) -> io::Result<()> {
+    let scopes = [scope(id), scope(&format!("{id}.*"))];
     Command::new("systemctl")
-        .args(["--user", "--quiet", "--no-block", "stop", &scope(id)])
+        .args(["--user", "--quiet", "--no-block", "stop"])
+        .args(scopes)
         .output()?;
     tmux(socket, &["kill-session", "-t", &format!("={id}")])?;
     Ok(())
 }
 
-/// Apaga o histórico e o estado de um terminal que não volta mais.
+/// Apaga tudo o que foi salvo de um terminal que não volta mais.
 pub fn forget(dir: &Path, id: &str) {
-    let _ = fs::remove_file(status::path(dir, id));
-    let _ = fs::remove_file(alert::seen_path(dir, id));
-    let _ = fs::remove_file(dir.join("history").join(id));
+    let _lock = lock_saves(dir);
+    for file in restore::files(dir, id) {
+        let _ = fs::remove_file(file);
+    }
 }
 
-/// Copia o histórico para o disco até o servidor tmux terminar.
-pub fn save_loop(dir: &Path) -> io::Result<()> {
-    while save_histories(dir, SOCKET)? {
+/// Copia histórico e pasta para o disco até o servidor tmux, de processo `server`,
+/// terminar. Um servidor novo tem o próprio salvamento, e dois disputariam os arquivos.
+pub fn save_loop(dir: &Path, server: &str) -> io::Result<()> {
+    let process = Path::new("/proc").join(server);
+    while process.exists() && save_histories(dir, SOCKET)? {
         thread::sleep(SAVE_INTERVAL);
     }
     Ok(())
 }
 
+/// A sessão termina antes de os arquivos serem apagados. Com a trava, um salvamento já
+/// começado acaba antes disso, e um novo não encontra mais a sessão.
+fn lock_saves(dir: &Path) -> io::Result<File> {
+    let lock = File::open(dir.join("history"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 fn save_histories(dir: &Path, socket: &str) -> io::Result<bool> {
-    let Some(panes) = tmux(
-        socket,
-        &["list-panes", "-a", "-F", "#{pane_id} #{session_name}"],
-    )?
-    else {
+    let format = "#{pane_id} #{alternate_on} #{history_size} #{session_name}";
+    let Some(panes) = tmux(socket, &["list-panes", "-a", "-F", format])? else {
         return Ok(false);
     };
     for pane in String::from_utf8_lossy(&panes).lines() {
-        let Some((id, name)) = pane.split_once(' ') else {
+        let fields: Vec<&str> = pane.splitn(4, ' ').collect();
+        let [pane, alternate, history, id] = fields[..] else {
             continue;
         };
-        // `None` aqui é um terminal que fechou depois da listagem.
-        if let Some(text) = tmux(socket, &["capture-pane", "-peJ", "-S", "-", "-t", id])? {
-            write_private(&dir.join("history").join(name), &text)?;
+        if restore::is_running(dir, id) {
+            continue;
+        }
+        // Uma falha, como a de disco cheio, não pode parar o salvamento de vez.
+        if let Err(error) = save_terminal(dir, socket, id, pane, (alternate, history)) {
+            eprintln!("Não foi possível salvar o terminal {id}: {error}");
         }
     }
     Ok(true)
+}
+
+fn save_terminal(
+    dir: &Path,
+    socket: &str,
+    id: &str,
+    pane: &str,
+    (alternate, history): (&str, &str),
+) -> io::Result<()> {
+    let _lock = lock_saves(dir)?;
+    let capture = |options: &[&str]| {
+        let args = [&["capture-pane", "-peJ", "-t", pane], options].concat();
+        tmux(socket, &args)
+    };
+    // Com um programa em tela alternativa, `-a` traz a tela normal que ele cobriu, mas
+    // não o que já rolou para fora dela.
+    let text = match (alternate, history) {
+        ("1", "0") => capture(&["-a"])?,
+        ("1", _) => capture(&["-S", "-", "-E", "-1"])?
+            .zip(capture(&["-a"])?)
+            .map(|(above, screen)| [above, screen].concat()),
+        _ => capture(&["-S", "-"])?,
+    };
+    // `None` aqui é um terminal que fechou depois da listagem.
+    let Some(text) = text else {
+        return Ok(());
+    };
+    write_changed(&dir.join("history").join(id), restore::tail(&text))?;
+    if let Some(folder) = current_dir(socket, id) {
+        let path = dir.join(restore::FOLDERS).join(id);
+        write_changed(&path, folder.as_os_str().as_bytes())?;
+    }
+    Ok(())
+}
+
+fn write_changed(path: &Path, content: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|saved| saved == content) {
+        return Ok(());
+    }
+    write_private(path, content)
 }
 
 fn tmux(socket: &str, args: &[&str]) -> io::Result<Option<Vec<u8>>> {
@@ -239,7 +322,7 @@ fn tmux(socket: &str, args: &[&str]) -> io::Result<Option<Vec<u8>>> {
     Ok(output.status.success().then_some(output.stdout))
 }
 
-fn private_file() -> OpenOptions {
+pub fn private_file() -> OpenOptions {
     let mut options = File::options();
     options.create(true).mode(0o600);
     options
@@ -337,7 +420,7 @@ mod tests {
             .args(["new-session", "-d", "-s", id])
             .args(["-e", &format!("HOME={}", server.dir.display())])
             .args(["-e", &format!("ZDOTDIR={}", server.dir.display())])
-            .args(shell_command(id, shell))
+            .args(shell_command(&scope(id), shell))
             .env_remove("TMUX")
             .status()
             .unwrap();
@@ -442,7 +525,7 @@ mod tests {
                 command.args(["-e", var]);
             }
             let status = command
-                .args(shell_command(&id, shell[0]))
+                .args(shell_command(&scope(&id), shell[0]))
                 .args(&integration.args)
                 .args(&shell[1..])
                 .env_remove("TMUX")
@@ -753,6 +836,277 @@ mod tests {
         let history = fs::read_to_string(terminal.file("zsh/historico")).unwrap();
         assert!(history.contains("(exit 5)"));
         assert!(!terminal.server.dir.join("shell/historico").exists());
+    }
+
+    /// Terminais com a configuração real do tmux, abertos como a janela abre.
+    struct Restored {
+        server: Server,
+        id: String,
+        shell: &'static str,
+    }
+
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            close(&self.server.socket, &self.id).unwrap();
+        }
+    }
+
+    impl Restored {
+        fn new(name: &str, shell: &'static str) -> Self {
+            let id = format!("test-{}-{name}", std::process::id());
+            let server = Server {
+                dir: env::temp_dir().join(format!("surubash-{id}")),
+                socket: format!("surubash-{id}"),
+            };
+            install_assets(&server.dir).unwrap();
+            for (name, content) in ZSH_FILES.iter().chain(BASH_FILES) {
+                fs::write(server.dir.join(name), content).unwrap();
+            }
+            // Mantém o servidor vivo quando o terminal termina.
+            let restored = Self { server, id, shell };
+            restored.start("outro", &["cat".into()]);
+            restored
+        }
+
+        fn start(&self, id: &str, command: &[String]) {
+            let dir = &self.server.dir;
+            let mut tmux = Command::new("tmux");
+            tmux.args(["-L", &self.server.socket, "-f"])
+                .arg(dir.join("tmux.conf"))
+                .args(["new-session", "-d", "-x", "100", "-y", "10", "-s", id])
+                .args(["-e", &format!("HOME={}", dir.display())]);
+            for var in integration(dir, id, self.shell).unwrap().vars {
+                tmux.args(["-e", &var]);
+            }
+            let status = tmux
+                .args(command)
+                .env("SURUBASH_BIN", "false")
+                .env("SURUBASH_DATA", dir)
+                .env("HOME", dir)
+                .env("ZDOTDIR", "")
+                .env_remove("TMUX")
+                .status();
+            assert!(status.unwrap().success());
+        }
+
+        fn open(&self) {
+            let dir = &self.server.dir;
+            let mut command = shell_command(&free_scope(dir, &self.id), self.shell);
+            command.extend(integration(dir, &self.id, self.shell).unwrap().args);
+            if restore::is_prepared(dir, &self.id) {
+                command = restore::command(dir, &self.id, command);
+            }
+            self.start(&self.id, &command);
+            wait_until("prompt", || {
+                Status::read(dir, &self.id).is_some_and(|status| status.running.is_none())
+            });
+        }
+
+        fn restore(&self) {
+            restore::prepare(&self.server.dir, &self.id).unwrap();
+            self.open();
+        }
+
+        fn wait_replayed(&self) {
+            wait_until("histórico no tmux", || {
+                !restore::is_prepared(&self.server.dir, &self.id)
+            });
+        }
+
+        fn run(&self, line: &str) {
+            let socket = &self.server.socket;
+            tmux(socket, &["send-keys", "-t", &self.id, "-l", line]).unwrap();
+            tmux(socket, &["send-keys", "-t", &self.id, "Enter"]).unwrap();
+        }
+
+        fn capture(&self) -> String {
+            let args = ["capture-pane", "-pJ", "-S", "-", "-t", &self.id];
+            let text = tmux(&self.server.socket, &args).unwrap();
+            String::from_utf8(text.unwrap_or_default()).unwrap()
+        }
+
+        fn save(&self) -> String {
+            assert!(save_histories(&self.server.dir, &self.server.socket).unwrap());
+            let path = self.server.dir.join("history").join(&self.id);
+            fs::read_to_string(path).unwrap_or_default()
+        }
+
+        fn kill_server(&self) {
+            let socket = &self.server.socket;
+            let pid = tmux(socket, &["display", "-p", "#{pid}"]);
+            let pid = String::from_utf8(pid.unwrap().unwrap()).unwrap();
+            tmux(socket, &["kill-server"]).unwrap();
+            let process = Path::new("/proc").join(pid.trim());
+            wait_until("servidor encerrado", || !process.exists());
+        }
+
+        fn wait_closed(&self) {
+            wait_until("sessão encerrada", || {
+                !list(&self.server.socket).unwrap().contains(&self.id)
+            });
+        }
+
+        /// Como o systemd faz ao encerrar a sessão do usuário.
+        fn stop_scopes(&self) {
+            let scopes = [scope(&self.id), scope(&format!("{}.*", self.id))];
+            let mut command = Command::new("systemctl");
+            // Falha se um dos dois não existe, o que é o normal.
+            command.args(["--user", "--quiet", "stop"]).args(scopes);
+            command.output().unwrap();
+            self.wait_closed();
+        }
+    }
+
+    #[test]
+    fn so_o_fim_voluntario_tira_o_terminal_da_lista() {
+        for shell in ["zsh", "bash"] {
+            let terminal = Restored::new(&format!("{shell}-fim"), shell);
+            let ended = || restore::has_ended(&terminal.server.dir, &terminal.id);
+            for line in ["", "sleep 60"] {
+                terminal.open();
+                terminal.run(line);
+                if !line.is_empty() {
+                    wait_until("comando", || {
+                        is_busy(&terminal.server.socket, &terminal.server.dir, &terminal.id)
+                            .unwrap()
+                    });
+                }
+                terminal.stop_scopes();
+                assert!(!ended(), "{shell} encerrado com {line:?}");
+            }
+            for line in ["exit", "exit 1"] {
+                terminal.open();
+                terminal.run(line);
+                terminal.wait_closed();
+                assert!(ended(), "{shell} com {line:?}");
+                forget(&terminal.server.dir, &terminal.id);
+                assert!(!ended());
+            }
+        }
+    }
+
+    #[test]
+    fn restaura_historico_e_pasta_sem_executar_nada() {
+        for shell in ["zsh", "bash"] {
+            let terminal = Restored::new(&format!("{shell}-volta"), shell);
+            let dir = fs::canonicalize(&terminal.server.dir).unwrap();
+            let folder = dir.join("#{pid} #(touch x) $(touch x) 'ç;");
+            fs::create_dir(&folder).unwrap();
+            terminal.open();
+            // Pela shell, o nome precisaria de escape.
+            std::os::unix::fs::symlink(&folder, dir.join("atalho")).unwrap();
+            terminal.run(&format!("cd -P {}/atalho", dir.display()));
+            terminal.run("echo x >> ../execucoes; printf '\\033[31mverm\\033[0m\\n'");
+            let count = || fs::read_to_string(dir.join("execucoes")).unwrap_or_default();
+            wait_until("comando", || count() == "x\n");
+            // Desvinculado do shell, este processo mantém o escopo antigo ativo.
+            terminal.run("(setsid sleep 60 &); echo pronto");
+            wait_until("saída", || terminal.capture().contains("\npronto"));
+            wait_until("pasta", || {
+                current_dir(&terminal.server.socket, &terminal.id).as_ref() == Some(&folder)
+            });
+            assert!(terminal.save().contains("\x1b[31mverm"));
+            let saved = dir.join(restore::FOLDERS).join(&terminal.id);
+            assert_eq!(fs::read(&saved).unwrap(), folder.as_os_str().as_bytes());
+            let last = Status::read(&dir, &terminal.id);
+            assert!(last.as_ref().is_some_and(|status| status.last.is_some()));
+            terminal.kill_server();
+
+            // Uma tarefa longa, terminada e já vista, antes do último comando.
+            let path = status::path(&dir, &terminal.id);
+            let old = fs::read_to_string(&path).unwrap();
+            let long = "\x1f1.00\x1f20.00\x1f2\x1fmake\n";
+            fs::write(&path, old.trim_end_matches('\n').to_owned() + long).unwrap();
+            let task = status::last_long(&dir, &terminal.id).unwrap().unwrap();
+            fs::write(alert::seen_path(&dir, &terminal.id), "1000 20000").unwrap();
+            for round in 1..=2 {
+                terminal.start("outro", &["cat".into()]);
+                let before = fs::read(dir.join("history").join(&terminal.id)).unwrap();
+                terminal.restore();
+                assert_eq!(Status::read(&dir, &terminal.id), last);
+                let kept = status::last_long(&dir, &terminal.id).unwrap().unwrap();
+                assert_eq!(kept, task);
+                assert!(alert::is_seen(&dir, &terminal.id, &kept));
+                // Antes de o tmux ler tudo, o arquivo salvo não pode mudar.
+                assert_eq!(terminal.save().as_bytes(), before);
+                terminal.wait_replayed();
+                let screen = terminal.capture();
+                assert_eq!(screen.matches("── Terminal restaurado").count(), round);
+                assert_eq!(screen.matches("\npronto").count(), 1, "{screen}");
+                let (above, below) = screen.rsplit_once("── Terminal restaurado").unwrap();
+                assert!(above.contains("\nverm\n") && below.contains("<0>"));
+                assert!(terminal.save().contains("\x1b[31mverm"));
+                let current = current_dir(&terminal.server.socket, &terminal.id);
+                assert_eq!(current.as_ref(), Some(&folder));
+                assert_eq!(count(), "x\n");
+                assert!(!folder.join("x").exists() && !dir.join("x").exists());
+                terminal.kill_server();
+            }
+
+            fs::remove_dir(&folder).unwrap();
+            terminal.start("outro", &["cat".into()]);
+            terminal.restore();
+            let current = current_dir(&terminal.server.socket, &terminal.id);
+            assert_eq!(current, Some(dir.clone()), "pasta apagada");
+            terminal.stop_scopes();
+            for file in ["history", restore::FOLDERS, restore::DIR, status::DIR] {
+                let mode = fs::metadata(dir.join(file).join(&terminal.id)).unwrap();
+                assert_eq!(mode.permissions().mode() & 0o777, 0o600, "{file}");
+            }
+            forget(&dir, &terminal.id);
+            let left = restore::files(&dir, &terminal.id);
+            assert!(!left.iter().any(|file| file.exists()));
+        }
+    }
+
+    #[test]
+    fn tela_alternativa_nao_esconde_o_historico() {
+        let terminal = Restored::new("alternativa", "bash");
+        terminal.open();
+        for lines in [3, 30] {
+            terminal.run(&format!("clear; tmux -V; seq -f linha-%g {lines}"));
+            terminal.run("printf '\\033[?1049h\\033[3Heditor'; read; printf '\\033[?1049l'");
+            wait_until("editor", || terminal.capture().contains("\neditor"));
+            let saved = terminal.save();
+            assert!(!saved.contains("\neditor"), "{saved}");
+            for line in 1..=lines {
+                let text = format!("\nlinha-{line}\n");
+                assert_eq!(saved.matches(&text).count(), 1, "{text} em {saved}");
+            }
+            terminal.run("");
+            wait_until("fim do editor", || !terminal.capture().contains("\neditor"));
+        }
+    }
+
+    #[test]
+    fn fechar_durante_o_salvamento_nao_deixa_historico() {
+        let terminal = Restored::new("fechado", "bash");
+        let Server { dir, socket } = &terminal.server;
+        for _ in 0..5 {
+            terminal.open();
+            let closed = std::sync::atomic::AtomicBool::new(false);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !closed.load(std::sync::atomic::Ordering::Relaxed) {
+                        save_histories(dir, socket).unwrap();
+                    }
+                });
+                wait_until("histórico", || {
+                    dir.join("history").join(&terminal.id).exists()
+                });
+                close(socket, &terminal.id).unwrap();
+                forget(dir, &terminal.id);
+                closed.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            let left = restore::files(dir, &terminal.id);
+            assert!(!left.iter().any(|file| file.exists()));
+            let old = scope(&terminal.id);
+            wait_until("escopo encerrado", || {
+                let args = ["--user", "--quiet", "is-active", &old];
+                let status = Command::new("systemctl").args(args).status();
+                !status.unwrap().success()
+            });
+        }
     }
 
     #[test]

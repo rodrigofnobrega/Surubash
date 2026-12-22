@@ -106,7 +106,7 @@ export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
   // Síncrono, para rodar também em `exit`, quando um teste quebra ou é interrompido.
   const stop = () => {
     process.off("exit", stop);
-    const scopes = [...sessions().map((id) => `surubash-${id}.scope`), ...serverScope()];
+    const scopes = [...sessions().map((id) => `surubash-${id}*.scope`), ...serverScope()];
     if (scopes.length) {
       try {
         execFileSync("systemctl", ["--user", "--quiet", "stop", ...scopes], { stdio: "ignore" });

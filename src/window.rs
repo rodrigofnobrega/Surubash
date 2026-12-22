@@ -15,6 +15,7 @@ use self::groups::Header;
 use crate::alert::Tracker;
 use crate::indicator::Indicator;
 use crate::layout::{Item, Layout, Place};
+use crate::restore;
 use crate::session;
 use crate::skills_panel;
 use crate::state::{SavedTerminal, State, default_name};
@@ -86,8 +87,14 @@ pub fn open(app: &gtk4::Application) {
     let dir = session::data_dir();
     let (mut state, unreadable) = State::load(&dir);
     let live = session::list(session::SOCKET).unwrap_or_default();
-    for ended in state.reconcile(&live) {
+    for ended in state.reconcile(&live, |id| restore::has_ended(&dir, id)) {
         session::forget(&dir, &ended.id);
+    }
+    let missing = |terminal: &&SavedTerminal| !live.contains(&terminal.id);
+    for terminal in state.terminals.iter().filter(missing) {
+        if let Err(error) = restore::prepare(&dir, &terminal.id) {
+            eprintln!("Não foi possível ler o histórico salvo: {error}");
+        }
     }
     ui.lost.replace(state.lost);
     ui.layout.replace(state.layout.clone());
@@ -97,7 +104,7 @@ pub fn open(app: &gtk4::Application) {
     for terminal in &state.terminals {
         ui.add(&terminal.id, &terminal.name);
     }
-    if live.is_empty() {
+    if state.terminals.is_empty() {
         ui.add_new(None);
     } else {
         ui.arrange();
@@ -419,11 +426,10 @@ impl Window {
             }
         });
         let (ui, id) = (self.clone(), id.to_owned());
-        terminal.view.connect_child_exited(move |_, status| {
-            // O cliente do tmux só termina com 0 quando a sessão acabou. Se o servidor
-            // caiu, o histórico ainda serve para restaurar o terminal.
-            if status == 0 {
-                session::forget(&session::data_dir(), &id);
+        terminal.view.connect_child_exited(move |_, _| {
+            let dir = session::data_dir();
+            if restore::has_ended(&dir, &id) {
+                session::forget(&dir, &id);
             } else if let Some(terminal) = ui.find(&id) {
                 ui.lost.borrow_mut().push(terminal.saved());
             }
