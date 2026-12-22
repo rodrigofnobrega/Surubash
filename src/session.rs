@@ -1012,11 +1012,21 @@ mod tests {
             assert!(last.as_ref().is_some_and(|status| status.last.is_some()));
             terminal.kill_server();
 
+            // Uma tarefa longa, terminada e já vista, antes do último comando.
+            let path = status::path(&dir, &terminal.id);
+            let old = fs::read_to_string(&path).unwrap();
+            let long = "\x1f1.00\x1f20.00\x1f2\x1fmake\n";
+            fs::write(&path, old.trim_end_matches('\n').to_owned() + long).unwrap();
+            let task = status::last_long(&dir, &terminal.id).unwrap().unwrap();
+            fs::write(alert::seen_path(&dir, &terminal.id), "1000 20000").unwrap();
             for round in 1..=2 {
                 terminal.start("outro", &["cat".into()]);
                 let before = fs::read(dir.join("history").join(&terminal.id)).unwrap();
                 terminal.restore();
                 assert_eq!(Status::read(&dir, &terminal.id), last);
+                let kept = status::last_long(&dir, &terminal.id).unwrap().unwrap();
+                assert_eq!(kept, task);
+                assert!(alert::is_seen(&dir, &terminal.id, &kept));
                 // Antes de o tmux ler tudo, o arquivo salvo não pode mudar.
                 assert_eq!(terminal.save().as_bytes(), before);
                 terminal.wait_replayed();

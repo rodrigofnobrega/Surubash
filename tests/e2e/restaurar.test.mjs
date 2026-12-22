@@ -3,9 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
-import { start, until } from "./app.mjs";
+import { WINDOW_CLOSE, start, until } from "./app.mjs";
 
-const WINDOW_CLOSE = [994, 31];
 const DATA = "data/surubash";
 const SEPARATOR = "── Terminal restaurado";
 
