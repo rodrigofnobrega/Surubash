@@ -4,6 +4,7 @@ mod skills;
 mod skills_panel;
 mod state;
 mod status;
+mod theme;
 mod window;
 
 use std::ffi::OsStr;
@@ -27,6 +28,7 @@ fn main() -> io::Result<glib::ExitCode> {
     }
 
     let app = gtk4::Application::builder().application_id(APP_ID).build();
+    app.connect_startup(|_| theme::load());
     app.connect_activate(window::open);
     Ok(app.run_with_args::<&str>(&[]))
 }
@@ -38,6 +40,7 @@ fn new_terminal(id: &str) -> vte4::Terminal {
         .scrollback_lines(0)
         .allow_hyperlink(true)
         .build();
+    theme::paint(&terminal);
     connect_keys(&terminal, id);
     connect_mouse(&terminal, id);
 

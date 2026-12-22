@@ -32,11 +32,29 @@ struct Item {
     scope: String,
     details: String,
     description: String,
+    state: ItemState,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ItemState {
+    Active,
+    Inactive,
+    Failed,
+}
+
+enum Notice<'a> {
+    None,
+    Loading,
+    /// Parte da lista não pôde ser lida.
+    Failed(&'a str),
 }
 
 struct Column {
     root: gtk4::Box,
     title: gtk4::Label,
+    /// Ladrilho e texto do aviso, visíveis só enquanto há um.
+    notice: gtk4::Box,
+    tile: gtk4::Label,
     status: gtk4::Label,
     placeholder: gtk4::Label,
     list: gtk4::ListBox,
@@ -120,6 +138,7 @@ impl Panel {
 
         let window = gtk4::Window::builder()
             .title("Skills e plugins do Claude")
+            .css_classes(["panel"])
             .transient_for(parent)
             .modal(true)
             .destroy_with_parent(true)
@@ -258,14 +277,17 @@ impl Panel {
 
     fn show_skills(&self, skills: &[Skill]) {
         let invalid = skills.iter().filter(|skill| skill.content.is_err()).count();
-        let status = match invalid {
-            0 => String::new(),
+        let warning = match invalid {
             1 => "1 arquivo inválido foi ignorado. Ele está no fim da lista.".into(),
             count => format!("{count} arquivos inválidos foram ignorados. Estão no fim da lista."),
         };
+        let notice = match invalid {
+            0 => Notice::None,
+            _ => Notice::Failed(&warning),
+        };
         let title = format!("Skills ({})", skills.len() - invalid);
         self.skills
-            .show(&title, &status, skills.iter().map(skill_item).collect());
+            .show(&title, notice, skills.iter().map(skill_item).collect());
     }
 
     fn show_plugins(&self, plugins: Result<Vec<Plugin>, String>) {
@@ -273,11 +295,12 @@ impl Panel {
             Ok(plugins) => {
                 let title = format!("Plugins ({})", plugins.len());
                 let items = plugins.iter().map(plugin_item).collect();
-                self.plugins.show(&title, "", items);
+                self.plugins.show(&title, Notice::None, items);
             }
             Err(reason) => {
                 let status = format!("{reason} As skills de plugins também não são listadas.");
-                self.plugins.show("Plugins", &status, Vec::new());
+                self.plugins
+                    .show("Plugins", Notice::Failed(&status), Vec::new());
             }
         }
     }
@@ -286,19 +309,25 @@ impl Panel {
 impl Column {
     fn new() -> Self {
         let title = text("", &["heading"]);
+        let tile = text("", &["tile"]);
+        tile.set_xalign(0.5);
+        tile.set_valign(gtk4::Align::Center);
         let status = text("", &[]);
         status.set_wrap(true);
         status.set_wrap_mode(pango::WrapMode::WordChar);
+        let notice = gtk4::Box::builder().spacing(8).build();
+        notice.append(&tile);
+        notice.append(&status);
         let placeholder = gtk4::Label::builder()
             .margin_top(24)
+            .wrap(true)
             .css_classes(["dim-label"])
             .build();
-        let list = gtk4::ListBox::builder().show_separators(true).build();
+        let list = gtk4::ListBox::builder().build();
         list.set_placeholder(Some(&placeholder));
         list.connect_row_activated(|_, row| toggle_description(row));
         let scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
-            .has_frame(true)
             .vexpand(true)
             .child(&list)
             .build();
@@ -307,11 +336,13 @@ impl Column {
             .spacing(6)
             .build();
         root.append(&title);
-        root.append(&status);
+        root.append(&notice);
         root.append(&scroll);
         Self {
             root,
             title,
+            notice,
+            tile,
             status,
             placeholder,
             list,
@@ -320,21 +351,29 @@ impl Column {
     }
 
     fn set_loading(&self) {
-        self.placeholder.set_text("Carregando…");
-        self.set_status("Carregando…");
+        self.placeholder.set_text("");
+        self.set_notice(Notice::Loading);
     }
 
-    fn set_status(&self, status: &str) {
-        self.status.set_text(status);
-        self.status.set_visible(!status.is_empty());
+    fn set_notice(&self, notice: Notice) {
+        let (class, symbol, message) = match notice {
+            Notice::None => ("", "", ""),
+            Notice::Loading => ("running", "", "Carregando…"),
+            Notice::Failed(message) => ("failed", "!", message),
+        };
+        self.notice.set_css_classes(&["status", class]);
+        self.tile.set_text(symbol);
+        self.status.set_text(message);
+        self.notice.set_visible(!message.is_empty());
     }
 
-    fn show(&self, title: &str, status: &str, items: Vec<Item>) {
+    fn show(&self, title: &str, notice: Notice, items: Vec<Item>) {
         self.title.set_text(title);
         self.list
             .update_property(&[accessible::Property::Label(title)]);
-        self.set_status(status);
-        self.placeholder.set_text("Nenhum item para mostrar");
+        self.set_notice(notice);
+        self.placeholder
+            .set_text("Nada aqui com este nome e escopo");
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }
@@ -362,6 +401,10 @@ fn skill_item(skill: &Skill) -> Item {
         scope: skill.scope.into(),
         details: joined(&details),
         description,
+        state: match skill.content {
+            Ok(_) => ItemState::Active,
+            Err(_) => ItemState::Failed,
+        },
     }
 }
 
@@ -384,6 +427,10 @@ fn plugin_item(plugin: &Plugin) -> Item {
         scope: plugin.scope().into(),
         details: joined(&details),
         description: plugin.details(),
+        state: match plugin.enabled {
+            true => ItemState::Active,
+            false => ItemState::Inactive,
+        },
     }
 }
 
@@ -397,24 +444,26 @@ fn joined(parts: &[String]) -> String {
 }
 
 fn item_row(item: &Item) -> gtk4::ListBoxRow {
-    let name = text(&item.name, &["heading"]);
+    let name = text(&item.name, &["name"]);
     name.set_hexpand(true);
     name.set_ellipsize(pango::EllipsizeMode::End);
-    let header = gtk4::Box::builder().spacing(12).build();
+    let header = gtk4::Box::builder().spacing(8).build();
+    if item.state == ItemState::Failed {
+        let tile = text("!", &["tile"]);
+        tile.set_xalign(0.5);
+        tile.set_valign(gtk4::Align::Center);
+        header.append(&tile);
+    }
     header.append(&name);
-    header.append(&text(&item.scope, &["dim-label"]));
+    header.append(&text(&item.scope, &["scope"]));
 
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(2)
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(10)
-        .margin_end(10)
         .build();
     content.append(&header);
     if !item.details.is_empty() {
-        let details = text(&item.details, &["dim-label"]);
+        let details = text(&item.details, &["details"]);
         details.set_wrap(true);
         details.set_wrap_mode(pango::WrapMode::WordChar);
         content.append(&details);
@@ -427,7 +476,15 @@ fn item_row(item: &Item) -> gtk4::ListBoxRow {
         description.set_lines(DESCRIPTION_LINES);
         content.append(&description);
     }
-    gtk4::ListBoxRow::builder().child(&content).build()
+    let state = match item.state {
+        ItemState::Active => "active",
+        ItemState::Inactive => "inactive",
+        ItemState::Failed => "failed",
+    };
+    gtk4::ListBoxRow::builder()
+        .child(&content)
+        .css_classes(["item", state])
+        .build()
 }
 
 /// Mostra a descrição inteira ou volta ao resumo.
