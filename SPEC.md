@@ -133,7 +133,7 @@ No painel de skills e plugins, F5 atualiza, Enter mostra a descrição inteira d
 ### Estado do shell
 Uma integração carregada só nos terminais do programa informa início, fim, duração e código de saída de cada comando. Há suporte a zsh e bash. Em outros shells, o terminal funciona sem indicador de estado.
 
-A barra lateral mostra `●` e um cronômetro enquanto um comando roda, e `○` quando o shell está parado. A dica da linha traz o texto do comando e a duração e o código de saída do último.
+A barra lateral mostra um ladrilho para cada estado, descrito no `DESIGN.md`, e um cronômetro enquanto um comando roda. A dica da linha traz o texto do comando e a duração e o código de saída do último.
 
 O shell grava uma linha em `status/<id>`, substituída no início e no fim de cada comando. Cada terminal tem o seu arquivo, então não há gravação concorrente nem crescimento. O programa cria o arquivo com `0600` e o apaga junto com o terminal; o shell nunca o recria. Os campos são separados por `\x1f`:
 
@@ -154,7 +154,7 @@ O shell grava uma linha em `status/<id>`, substituída no início e no fim de ca
 Uma só regra, `alert::is_due`, decide se um fim gera aviso: a tarefa durou 10 segundos ou mais e o terminal não está em foco. A #8 usa a mesma regra para os turnos do Claude.
 
 - **Em foco:** o terminal selecionado, com a janela ativa. Com um diálogo ou o painel de skills na frente, nenhum terminal está em foco.
-- **Destaque:** `✓` e `feito`, ou `!` e `erro N`, no lugar do estado do shell e do cronômetro, que continuam na dica. Fica até o terminal ser aberto e sobrevive a fechar o programa.
+- **Destaque:** o ladrilho de concluída com `feito`, ou o de erro com `erro N`, no lugar do estado do shell e do cronômetro, que continuam na dica. Fica até o terminal ser aberto e sobrevive a fechar o programa.
 - **Ao reabrir:** o programa mostra um terminal por conta própria. O destaque dele só some com a primeira tecla ou o primeiro clique na janela.
 - **Interrupção:** Ctrl+C (código 130) e Ctrl+Z (148) não geram aviso nem destaque, porque são ação da própria pessoa.
 - **Grupo recolhido:** o cabeçalho mostra o símbolo e quantos terminais têm aquele resultado. Com sucesso e erro juntos, o erro prevalece.

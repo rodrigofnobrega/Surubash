@@ -3,13 +3,9 @@ import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { start, until } from "./app.mjs";
+import { WINDOW_CLOSE, row, rowClose, start, until } from "./app.mjs";
 
-// Posições na janela do Broadway, que abre sempre no mesmo lugar e tamanho.
 const NEW_BUTTON = [210, 74];
-const WINDOW_CLOSE = [994, 31];
-const row = (index) => [100, 120 + 38 * index];
-const rowClose = (index) => [203, 120 + 38 * index];
 // Só os nomes: o Broadway às vezes deixa de redesenhar o ícone de fechar.
 const NAMES = { x: 14, y: 100, width: 175, height: 550 };
 
@@ -124,7 +120,7 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
       const [x, y] = row(0);
       await mouse.click(x, y, { button: "right" });
       await surfaces(2);
-      await mouse.click(x + 50, y + 24);
+      await mouse.click(x + 50, y + 30);
       await until("campo no lugar do menu", async () => (await sidebar()) !== renamed);
       await keyboard.type("servidor");
       await keyboard.press("Enter");

@@ -1,0 +1,32 @@
+/* Parede: barra de título e barra lateral. */
+@define-color wall #1B4494;
+@define-color wall_deep #153878;
+@define-color wall_hover #2A54A6;
+@define-color wall_line #4F74BD;
+@define-color wall_text #FFFFFF;
+@define-color wall_muted #C9D8F6;
+@define-color wall_running #FFFFFF;
+@define-color wall_waiting #FFCF4A;
+@define-color wall_waiting_text #1D1500;
+@define-color wall_done #8FE6B4;
+@define-color wall_failed #FFC4BA;
+@define-color wall_failed_text #4A0B02;
+
+/* Vidrado: terminal, painel, menus, diálogos e a linha selecionada. */
+@define-color glaze #FBFCFE;
+@define-color glaze_raised #FFFFFF;
+@define-color glaze_sunken #EDF1F9;
+@define-color glaze_hover #E3EAF7;
+@define-color glaze_line #C3CEE3;
+@define-color field_line #7486A8;
+@define-color text #17213A;
+@define-color text_muted #4F5D7A;
+@define-color accent #1B4494;
+@define-color accent_hover #2A54A6;
+@define-color accent_text #FFFFFF;
+@define-color running #1B4494;
+@define-color waiting #8A5300;
+@define-color waiting_text #FFFFFF;
+@define-color done #17703F;
+@define-color failed #B3261E;
+@define-color failed_text #FFFFFF;

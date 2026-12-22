@@ -12,6 +12,16 @@ const PORT = Number(process.env.SURUBASH_E2E_PORT ?? 8080 + DISPLAY);
 const BINARY = path.resolve(import.meta.dirname, "../../target/debug/surubash");
 const SCREENSHOTS = path.join(import.meta.dirname, "capturas");
 
+// Posições na janela do Broadway, que abre sempre no mesmo lugar e tamanho.
+// As medidas das linhas vêm de assets/theme/base.css.
+export const WINDOW_CLOSE = [994, 31];
+export const ROW_HEIGHT = 30;
+export const ROW_STEP = 32;
+/** Centro vertical de uma linha da barra lateral. */
+export const rowY = (index) => 119 + ROW_STEP * index;
+export const row = (index) => [100, rowY(index)];
+export const rowClose = (index) => [213, rowY(index)];
+
 /** Espera `check` devolver um valor verdadeiro e o devolve. */
 export async function until(what, check, timeout = 10_000) {
   const limit = Date.now() + timeout;

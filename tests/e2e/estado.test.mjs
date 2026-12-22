@@ -2,14 +2,13 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { start, until } from "./app.mjs";
+import { WINDOW_CLOSE, rowY, start, until } from "./app.mjs";
 
-const WINDOW_CLOSE = [994, 31];
 const OUTSIDE = [600, 400];
 const STATUS = "data/surubash/status";
 // Pedaços da linha de um terminal: o ícone do estado e o cronômetro.
-const icon = (index) => ({ x: 24, y: 109 + 38 * index, width: 22, height: 22 });
-const time = (index) => ({ x: 145, y: 109 + 38 * index, width: 40, height: 22 });
+const icon = (index) => ({ x: 24, y: rowY(index) - 11, width: 22, height: 22 });
+const time = (index) => ({ x: 157, y: rowY(index) - 11, width: 40, height: 22 });
 const SIDEBAR = { x: 14, y: 100, width: 175, height: 550 };
 
 const uptime = () => Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
@@ -133,8 +132,8 @@ for (const shell of ["/bin/zsh", "/bin/bash", "/bin/sh"]) {
         assert.equal(status(id).code, "3");
         assert.equal(status(id).last, "sleep 14; (exit 3)");
         await until("sem cronômetro", async () => (await image(time(0))) === idleTime);
-        await mouse.move(90, 120);
-        await mouse.move(100, 121);
+        await mouse.move(90, rowY(0));
+        await mouse.move(100, rowY(0) + 1);
         await surfaces(2);
         await app.screenshot(name("dica"));
         await mouse.move(...OUTSIDE);

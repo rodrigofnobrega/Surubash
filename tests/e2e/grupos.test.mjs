@@ -2,13 +2,10 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { start, until } from "./app.mjs";
+import { ROW_HEIGHT, ROW_STEP, WINDOW_CLOSE, row, start, until } from "./app.mjs";
 import { startKwin } from "./kwin.mjs";
 
-const WINDOW_CLOSE = [994, 31];
 const TERMINAL = [600, 400];
-const ROW_HEIGHT = 38;
-const row = (index) => [100, 120 + ROW_HEIGHT * index];
 
 describe("grupos de terminais", () => {
   let app, keyboard, mouse;
@@ -255,7 +252,7 @@ describe("grupos de terminais", () => {
     const ids = app.sessions();
     const original = ids.map(identity);
     // A janela ocupa a tela inteira do KWin. `part` vai de 0, no alto da linha, a 1.
-    const at = (index, part = 0.5) => [86, 90 + ROW_HEIGHT * index + 36 * part];
+    const at = (index, part = 0.5) => [86, 88 + ROW_STEP * index + ROW_HEIGHT * part];
     // Enquanto a janela não aparece, o arrasto não tem efeito e é repetido.
     await until("janela no KWin", async () => {
       await kwin.drag(at(5), at(1, 0.2));

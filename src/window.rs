@@ -77,7 +77,6 @@ pub fn open(app: &gtk4::Application) {
     }
 
     let ui = Rc::new(Window::build(app));
-    load_css(&ui.window);
     ui.connect_actions(app);
     ui.connect_list();
     ui.connect_groups();
@@ -389,8 +388,12 @@ impl Window {
             .css_classes(["name"])
             .build();
         let close = icon_button("window-close-symbolic", "Fechar terminal");
-        let content = gtk4::Box::builder().spacing(6).build();
-        let row = gtk4::ListBoxRow::builder().name(id).child(&content).build();
+        let content = gtk4::Box::builder().spacing(8).build();
+        let row = gtk4::ListBoxRow::builder()
+            .name(id)
+            .child(&content)
+            .css_classes(["terminal"])
+            .build();
         // Sem isto, o leitor de tela trocaria o nome pela dica, que mostra o estado.
         row.update_relation(&[accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
         let indicator = Indicator::new(&row);
@@ -608,26 +611,6 @@ fn monitor_status() -> Option<gio::FileMonitor> {
         .ok()
 }
 
-/// O tema padrão do GTK pinta de branco o botão da linha selecionada, que tem
-/// fundo claro. As outras regras mostram onde vai cair a linha arrastada.
-fn load_css(window: &gtk4::ApplicationWindow) {
-    let css = gtk4::CssProvider::new();
-    css.load_from_data(
-        ".navigation-sidebar row:selected button { color: inherit; }
-        row.done label.name, row.failed label.name { font-weight: 700; }
-        row.done label.tile { color: @success_color; }
-        row.failed label.tile { color: @error_color; }
-        row.drop-before { box-shadow: inset 0 2px currentColor; }
-        row.drop-after { box-shadow: inset 0 -2px currentColor; }
-        row.drop-into { box-shadow: inset 0 0 0 2px currentColor; }",
-    );
-    gtk4::style_context_add_provider_for_display(
-        &WidgetExt::display(window),
-        &css,
-        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
-}
-
 pub fn icon_button(icon: &str, description: &str) -> gtk4::Button {
     let button = gtk4::Button::builder()
         .icon_name(icon)
@@ -646,9 +629,30 @@ fn empty_page() -> gtk4::Box {
         .spacing(12)
         .halign(gtk4::Align::Center)
         .valign(gtk4::Align::Center)
+        .css_classes(["empty"])
         .build();
-    page.append(&gtk4::Label::new(Some("Nenhum terminal aberto")));
-    let new = gtk4::Button::with_label("Novo terminal");
+    let tile = gtk4::Box::builder()
+        .halign(gtk4::Align::Center)
+        .css_classes(["tile"])
+        .build();
+    page.append(&tile);
+    let title = gtk4::Label::builder()
+        .label("Nenhum terminal aberto")
+        .css_classes(["title"])
+        .build();
+    page.append(&title);
+    let hint = gtk4::Label::builder()
+        .label("Abra um com Ctrl+Shift+T. Ele continua vivo mesmo com o programa fechado.")
+        .wrap(true)
+        .justify(gtk4::Justification::Center)
+        .css_classes(["dim-label"])
+        .build();
+    page.append(&hint);
+    let new = gtk4::Button::builder()
+        .label("Novo terminal")
+        .halign(gtk4::Align::Center)
+        .css_classes(["suggested-action"])
+        .build();
     new.set_action_name(Some("win.new"));
     page.append(&new);
     page
