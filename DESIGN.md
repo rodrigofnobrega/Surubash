@@ -34,7 +34,7 @@ Use sempre os nomes, nunca o valor. `wall_*` vale sobre a parede; os demais, sob
 | `accent` | `#1B4494` | `#9DB8F5` | Ação principal, foco, cursor |
 | `running`, `waiting`, `done`, `failed` | | | Os mesmos estados sobre o vidrado |
 
-O amarelo pertence ao que espera pela pessoa. Não o use para mais nada além do contexto alto.
+O amarelo pertence ao que espera pela pessoa. Não o use para mais nada além do contexto alto e do ícone, que mostra esse mesmo ladrilho.
 
 `cargo test theme` calcula o contraste de cada par: 4,5:1 nos textos e 3:1 na borda dos campos. Um par novo em `base.css` entra também nesse teste.
 
@@ -107,6 +107,20 @@ A linha ganha a classe `agent` e uma segunda linha de texto, com a classe `conte
 - **Erro** (`status failed`): ladrilho de erro e uma frase com o motivo e o que ainda funciona.
 - **Painel** (`panel`): duas listas sem moldura, cada uma sob um título e um traço azul. Linhas com a classe `item` e mais `active`, `inactive` ou `failed`; dentro, `name`, `scope` e `details`.
 - **Diálogos:** pergunta com o nome do que será afetado, uma frase com a consequência e botões com o verbo da ação. O foco começa em "Cancelar".
+
+## Ícone do programa
+
+Quatro ladrilhos da parede. Em três, o quarto de círculo de "processando" se junta em um disco; o último saiu do padrão e virou o quadrado amarelo de "esperando você". É o que o programa faz: muitos terminais rodando e um que chama.
+
+| Arquivo em `assets/icons/` | Uso |
+|---|---|
+| `io.github.rodrigofnobrega.Surubash.svg` | Lançador, janela e notificações |
+| `io.github.rodrigofnobrega.Surubash-symbolic.svg` | 16 px em uma cor, onde o GTK pinta o ícone com a cor do texto |
+
+- **Cores:** `wall` e `wall_hover` do tema claro alternados na parede, branco no disco e `wall_waiting` no quadrado. São fixas: o ícone é o mesmo nos dois temas.
+- **Malha:** 128 unidades, em múltiplos de 8, para as bordas caírem em pixels inteiros a 16, 32, 48 e 128 px. O vão em volta do quadrado é de 8 unidades e não pode sumir: é ele que separa as figuras sem depender da cor.
+- Não gire, não troque as cores conforme o estado, não ponha texto, sombra nem gradiente. O colorido já traz a própria margem e o próprio fundo.
+- O simbólico não tem parede e só usa preenchimento, sem traço.
 
 ## Foco e movimento
 
