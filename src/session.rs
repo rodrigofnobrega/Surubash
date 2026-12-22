@@ -467,8 +467,31 @@ mod tests {
             });
         }
 
+        /// Durante uma gravação, o arquivo fica vazio e o estado também é desconhecido.
+        /// Por isso só vale com o mesmo conteúdo, completo, antes e depois da leitura.
         fn wait_unknown(&self) {
-            wait_until("estado desconhecido", || self.status().is_none());
+            let content = || fs::read(status::path(&self.server.dir, &self.id)).unwrap();
+            wait_until("estado desconhecido", || {
+                let before = content();
+                before.ends_with(b"\n") && self.status().is_none() && content() == before
+            });
+        }
+
+        /// O bash grava o estado em um subshell, que por um instante ainda está em
+        /// primeiro plano.
+        fn wait_not_busy(&self) {
+            wait_until("terminal desocupado", || !self.is_busy());
+        }
+
+        /// Abre um `sleep` e espera ele receber as teclas no lugar do shell.
+        fn sleep(&self) {
+            self.keys(&["sleep 60", "Enter"]);
+            self.wait_running("sleep 60");
+            let format = ["display", "-p", "-t", &self.id, "#{pane_current_command}"];
+            wait_until("sleep em primeiro plano", || {
+                let command = tmux(&self.server.socket, &format).unwrap();
+                command.is_some_and(|command| command == b"sleep\n")
+            });
         }
 
         fn keys(&self, keys: &[&str]) {
@@ -478,11 +501,11 @@ mod tests {
 
         /// Executa `command` e devolve o código e o texto registrados.
         fn run(&self, command: &str) -> (i32, String) {
-            let last = || self.status().map(|status| status.last);
+            let last = || self.status().and_then(|status| status.last);
             let before = last();
             self.keys(&["-l", command]);
             self.keys(&["Enter"]);
-            wait_until(command, || last().is_some_and(|last| Some(last) != before));
+            wait_until(command, || last().is_some() && last() != before);
             self.wait_idle();
             let last = self.status().unwrap().last.unwrap();
             (last.code, last.command)
@@ -529,7 +552,7 @@ mod tests {
         let terminal = Integrated::open(&format!("{shell}-comandos"), &[shell], files);
         terminal.wait_idle();
         assert_eq!(terminal.status(), Some(Status::default()));
-        assert!(!terminal.is_busy());
+        terminal.wait_not_busy();
 
         assert_eq!(terminal.run("(exit 3)"), (3, "(exit 3)".into()));
         terminal.wait_screen("<3>");
@@ -544,7 +567,7 @@ mod tests {
             terminal.screen().contains(" error near")
         });
         assert_eq!(terminal.status(), before);
-        assert!(!terminal.is_busy());
+        terminal.wait_not_busy();
 
         // Laços só com comandos internos, no shell e em um subshell.
         let file = terminal.file("fim");
@@ -567,14 +590,12 @@ mod tests {
             fs::remove_file(&file).unwrap();
         }
 
-        terminal.keys(&["sleep 60", "Enter"]);
-        terminal.wait_running("sleep 60");
+        terminal.sleep();
         terminal.keys(&["C-c"]);
         terminal.wait_idle();
         assert_eq!(terminal.status().unwrap().last.unwrap().code, 130);
 
-        terminal.keys(&["sleep 60", "Enter"]);
-        terminal.wait_running("sleep 60");
+        terminal.sleep();
         terminal.keys(&["C-z"]);
         terminal.wait_idle();
         assert_eq!(terminal.status().unwrap().last.unwrap().code, 148);
@@ -597,7 +618,7 @@ mod tests {
         terminal.keys(&["-l", &format!("exec {shell}")]);
         terminal.keys(&["Enter"]);
         terminal.wait_unknown();
-        assert!(!terminal.is_busy());
+        terminal.wait_not_busy();
         forget(&terminal.server.dir, &terminal.id);
         terminal.keys(&["-l", "echo de pe"]);
         terminal.keys(&["Enter"]);
@@ -670,8 +691,12 @@ mod tests {
         terminal.keys(&["Enter"]);
         terminal.wait_screen("]outra\n<0>");
         assert_eq!(terminal.run("(exit 7)").0, 7);
+        // Sem o PS0, o estado é apagado antes do prompt em que `fim` é digitado.
         terminal.keys(&["PS0=", "Enter"]);
-        terminal.wait_unknown();
+        terminal.keys(&["-l", "echo fim"]);
+        terminal.keys(&["Enter"]);
+        terminal.wait_screen("\nfim");
+        assert_eq!(terminal.status(), None);
     }
 
     #[test]

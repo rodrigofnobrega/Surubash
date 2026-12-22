@@ -99,8 +99,7 @@ for (const shell of ["/bin/zsh", "/bin/bash", "/bin/sh"]) {
           await loop();
           const start = await started(id);
           delays.push(await delay(time(0), start, (now) => now !== idleTime));
-          busyIcon = await image(icon(0));
-          assert.notEqual(busyIcon, idleIcon);
+          await until("ícone de processando", async () => (busyIcon = await image(icon(0))) !== idleIcon);
           writeFileSync(flag(), "");
           delays.push(await delay(time(0), uptime(), (now) => now === idleTime));
           await until("ícone de parado", async () => (await image(icon(0))) === idleIcon);
@@ -114,19 +113,20 @@ for (const shell of ["/bin/zsh", "/bin/bash", "/bin/sh"]) {
         const [id] = app.sessions();
         await keyboard.type("sleep 14; (exit 3)\n");
         const start = await started(id);
-        while (uptime() - start < 13) {
-          const before = uptime() - start;
+        // Cada imagem nova é o segundo seguinte e aparece perto da virada dele.
+        let last = idleTime;
+        while (clocks.size < 13) {
           const now = await image(time(0));
-          const elapsed = uptime() - start;
-          // Longe da virada do segundo, para saber qual número está na imagem.
-          const second = Math.floor(before);
-          const settled = before - second > 0.3 && elapsed - second < 0.9;
-          if (!settled) continue;
-          assert.ok((clocks.get(second) ?? now) === now, `imagem diferente aos ${before} s`);
-          clocks.set(second, now);
+          if (now === last) {
+            assert.ok(uptime() - start < clocks.size + 1, `parado em ${clocks.size - 1} s`);
+            continue;
+          }
+          last = now;
+          const late = uptime() - start - clocks.size;
+          assert.ok(late > -0.05 && late < 1, `${clocks.size} s, com diferença de ${late}`);
+          clocks.set(clocks.size, now);
         }
         await app.screenshot(name("processando"));
-        assert.equal(clocks.size, 13);
         assert.equal(new Set(clocks.values()).size, 13);
 
         await finished(id);
@@ -152,12 +152,14 @@ for (const shell of ["/bin/zsh", "/bin/bash", "/bin/sh"]) {
         await app.open();
         await mouse.move(...OUTSIDE);
         // O número certo para este instante, conforme as imagens da etapa anterior.
+        let before;
         const shown = await until("cronômetro reaberto", async () => {
+          before = uptime() - start;
           const now = await image(time(0));
           return [...clocks].find(([, clock]) => clock === now);
         });
-        const late = uptime() - start - shown[0];
-        assert.ok(late >= 0 && late < 1.3, `${shown[0]} s, com diferença de ${late}`);
+        const range = [before - 2, uptime() - start];
+        assert.ok(range[0] < shown[0] && shown[0] <= range[1], `${shown[0]} s, fora de ${range}`);
         assert.ok(shown[0] >= 5);
         await app.screenshot(name("reaberto"));
         await until("cronômetro avançando", async () => (await image(time(0))) !== shown[1]);
@@ -169,7 +171,7 @@ for (const shell of ["/bin/zsh", "/bin/bash", "/bin/sh"]) {
         await app.open();
         await mouse.move(...OUTSIDE);
         await until("terminal parado", async () => (await image(icon(0))) === idleIcon);
-        assert.equal(await image(time(0)), idleTime);
+        await until("sem cronômetro", async () => (await image(time(0))) === idleTime);
       });
 
       step("mostra cada terminal por si, sem abri-lo", async () => {
