@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Surubash</title>
+  <rect x="8" y="8" width="112" height="112" rx="16" fill="#1B4494"/>
+  <path fill="#2A54A6" d="M64 8h40a16 16 0 0 1 16 16v40H64zM8 64h56v56H24a16 16 0 0 1-16-16z"/>
+  <path fill="#FFFFFF" d="M64 16a48 48 0 0 1 48 48H64v48a48 48 0 0 1 0-96z"/>
+  <path fill="#FFCF4A" d="M72 72h40v40H72z"/>
+</svg>
