@@ -1,0 +1,47 @@
+# Passado em `--rcfile`, no lugar do ~/.bashrc. O /etc/bash.bashrc, nas
+# distribuições que o usam, já foi lido pelo próprio bash.
+
+# Antes do ~/.bashrc, para que os aliases dele não entrem nas funções.
+source "${BASH_SOURCE[0]%/*}/integration.sh"
+
+# Recebe 0 se o número do histórico é o mesmo do comando anterior.
+_surubash_preexec() {
+  local command=
+  if [[ -o history ]]; then
+    command=$(HISTTIMEFORMAT= builtin history 1)
+    [[ $command =~ ^\ *[0-9]+\*?\ * ]] && command=${command:${#BASH_REMATCH[0]}}
+  fi
+  # Se o comando pode ter sido descartado do histórico, o último de lá pode ser outro.
+  if [[ $1 == 0 && (-n ${HISTIGNORE-} || ${HISTCONTROL-} == *ignore@(space|both)*) ]]; then
+    command=
+  fi
+  _surubash_start "$command"
+}
+
+_surubash_precmd() {
+  # Sem o PS0, o início dos comandos não é visto: melhor nenhum estado que um errado.
+  if [[ ${PS0-} == *_surubash_preexec* ]]; then
+    _surubash_end "$1"
+  elif _surubash_is_open; then
+    : >| "$_surubash_file"
+  fi
+}
+
+[[ -r ~/.bashrc ]] && source ~/.bashrc
+
+# PROMPT_COMMAND em lista existe desde o bash 5.1. Sem `promptvars`, o PS0 não
+# executa nada. Nesses casos o terminal fica sem indicador.
+if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501)) && shopt -q promptvars; then
+  # Entre parênteses para não disparar o `trap DEBUG` do usuário.
+  _surubash_hook='(_surubash_precmd "$?")'
+  # Depois dos itens do usuário: um `PROMPT_COMMAND=x` só troca o primeiro.
+  PROMPT_COMMAND[77]=$_surubash_hook
+
+  # O PS0 é expandido depois de ler um comando válido e antes de executá-lo. As três
+  # partes não imprimem nada: gravam o início, guardam o número do histórico e repõem o
+  # item acima, se o usuário tiver redefinido a lista.
+  _surubash_number=0
+  PS0+='$(_surubash_preexec "$((\! != _surubash_number))")'
+  PS0+='${_surubash_hook:$((_surubash_number = \!, 0)):0}'
+  PS0+='${_surubash_hook#"${PROMPT_COMMAND[77]:=$_surubash_hook}"}'
+fi

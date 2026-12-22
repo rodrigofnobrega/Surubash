@@ -8,7 +8,8 @@ import { start, until } from "./app.mjs";
 const WINDOW_CLOSE = [994, 31];
 const TITLE = [500, 25];
 const TERMINAL = [600, 400];
-const NAMES = { x: 14, y: 100, width: 175, height: 550 };
+// Sem o cronômetro, que fica à direita dos nomes e muda a cada segundo.
+const NAMES = { x: 14, y: 100, width: 130, height: 550 };
 const DATA = "data/surubash";
 
 function claudePath() {

@@ -1,14 +1,17 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{accessible, gdk, gio, glib, pango};
 use vte4::prelude::*;
 
+use crate::indicator::Indicator;
 use crate::session;
 use crate::skills_panel;
 use crate::state::{SavedTerminal, State, default_name};
+use crate::status::{self, Status};
 
 const EMPTY_PAGE: &str = "vazio";
 
@@ -19,6 +22,7 @@ struct Terminal {
     id: String,
     row: gtk4::ListBoxRow,
     label: gtk4::Label,
+    indicator: Indicator,
     view: vte4::Terminal,
 }
 
@@ -44,6 +48,10 @@ struct Window {
     terminals: RefCell<Vec<Terminal>>,
     /// Ver `State::lost`.
     lost: RefCell<Vec<SavedTerminal>>,
+    /// Avisa quando um shell grava o estado. Para de avisar se sair da memória.
+    monitor: Option<gio::FileMonitor>,
+    /// O temporizador dos cronômetros está ligado.
+    ticking: Cell<bool>,
 }
 
 pub fn open(app: &gtk4::Application) {
@@ -56,6 +64,7 @@ pub fn open(app: &gtk4::Application) {
     load_css(&ui.window);
     ui.connect_actions(app);
     ui.connect_list();
+    ui.connect_status();
 
     let dir = session::data_dir();
     let (mut state, unreadable) = State::load(&dir);
@@ -163,6 +172,8 @@ impl Window {
             renaming,
             terminals: RefCell::default(),
             lost: RefCell::default(),
+            monitor: monitor_status(),
+            ticking: Cell::default(),
         }
     }
 
@@ -232,6 +243,60 @@ impl Window {
         }
     }
 
+    fn connect_status(self: &Rc<Self>) {
+        let Some(monitor) = &self.monitor else {
+            return;
+        };
+        let ui = Rc::downgrade(self);
+        monitor.connect_changed(move |_, file, _, event| {
+            // Antes do fim da gravação, o arquivo pode estar vazio.
+            if event != gio::FileMonitorEvent::ChangesDoneHint {
+                return;
+            }
+            if let (Some(ui), Some(name)) = (ui.upgrade(), file.basename()) {
+                ui.update_status(&name.to_string_lossy());
+            }
+        });
+    }
+
+    fn update_status(self: &Rc<Self>, id: &str) {
+        let next = self.refresh(id);
+        if let Some(delay) = next.filter(|_| !self.ticking.replace(true)) {
+            self.schedule_tick(delay);
+        }
+    }
+
+    /// Relê o estado do disco e atualiza a linha do terminal. Devolve quanto falta
+    /// para o cronômetro mudar, se houver um.
+    fn refresh(&self, id: &str) -> Option<Duration> {
+        let status = Status::read(&session::data_dir(), id);
+        self.find(id)?.indicator.show(status.as_ref())
+    }
+
+    /// Só há temporizador enquanto algum terminal processa.
+    fn schedule_tick(self: &Rc<Self>, delay: Duration) {
+        let ui = Rc::downgrade(self);
+        glib::timeout_add_local_once(delay, move || {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let processing = ui.processing();
+            let next = processing.iter().filter_map(|id| ui.refresh(id)).min();
+            match next {
+                Some(delay) => ui.schedule_tick(delay),
+                None => ui.ticking.set(false),
+            }
+        });
+    }
+
+    fn processing(&self) -> Vec<String> {
+        let terminals = self.terminals.borrow();
+        let processing = terminals
+            .iter()
+            .filter(|item| item.indicator.is_processing());
+        processing.map(|item| item.id.clone()).collect()
+    }
+
     fn focus_selected(&self) {
         if let Some(terminal) = self.selected() {
             terminal.view.grab_focus();
@@ -259,14 +324,20 @@ impl Window {
             .build();
         let close = icon_button("window-close-symbolic", "Fechar terminal");
         let content = gtk4::Box::builder().spacing(6).build();
-        content.append(&label);
-        content.append(&close);
         let row = gtk4::ListBoxRow::builder().child(&content).build();
+        // Sem isto, o leitor de tela trocaria o nome pela dica, que mostra o estado.
+        row.update_relation(&[accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
+        let indicator = Indicator::new(&row);
+        content.append(&indicator.icon);
+        content.append(&label);
+        content.append(&indicator.time);
+        content.append(&close);
 
         let terminal = Terminal {
             id: id.to_owned(),
             row,
             label,
+            indicator,
             view: crate::new_terminal(id),
         };
         // Só o `id` vai para os sinais: guardar o terminal criaria um ciclo de
@@ -292,6 +363,7 @@ impl Window {
         self.pages.add_named(&terminal.view, Some(&terminal.id));
         self.terminals.borrow_mut().push(terminal.clone());
         self.list.append(&terminal.row);
+        self.update_status(&terminal.id);
     }
 
     fn save(&self) {
@@ -380,7 +452,7 @@ impl Window {
 
     fn request_close(self: &Rc<Self>, terminal: &Terminal) {
         // Sem conseguir verificar, é mais seguro perguntar do que encerrar um comando.
-        if !session::is_busy(session::SOCKET, &terminal.id).unwrap_or(true) {
+        if !session::is_busy(session::SOCKET, &session::data_dir(), &terminal.id).unwrap_or(true) {
             self.close(terminal);
             return;
         }
@@ -404,6 +476,7 @@ impl Window {
     fn close(&self, terminal: &Terminal) {
         // Um terminal que não chegou a abrir não tem processo para terminar.
         if terminal.view.pty().is_none() {
+            session::forget(&session::data_dir(), &terminal.id);
             self.remove(&terminal.id);
             return;
         }
@@ -432,6 +505,13 @@ impl Window {
             self.show(index.min(last));
         }
     }
+}
+
+fn monitor_status() -> Option<gio::FileMonitor> {
+    let dir = gio::File::for_path(session::data_dir().join(status::DIR));
+    dir.monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+        .inspect_err(|error| eprintln!("Não foi possível acompanhar os terminais: {error}"))
+        .ok()
 }
 
 /// O tema padrão do GTK pinta de branco o botão da linha selecionada, que tem

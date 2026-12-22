@@ -64,7 +64,7 @@ Nenhum processo sobrevive ao desligamento. Encerrar a sessão do usuário també
 | Interface | GTK4 + VTE (`gtk4`, `vte4`) | Componente de terminal maduro, sem escrever emulação própria |
 | Sessões | tmux em servidor privado (`-L surubash`) | Mantém os processos vivos sem um daemon próprio |
 | Estado salvo | JSON e histórico em `~/.local/share/surubash/` | Simples de inspecionar e recuperar |
-| Eventos | Gravados em disco pelos hooks; um socket Unix avisa a interface, se aberta | Nada se perde com o programa fechado |
+| Eventos | Gravados em disco pelos hooks; a interface observa a pasta (`gio::FileMonitor`) | O estado continua certo depois de fechar e reabrir o programa, sem um socket para manter |
 | Salvamento | O mesmo binário, sem janela, iniciado junto com o servidor tmux | Salva pasta e histórico também com o programa fechado |
 
 Cada terminal da interface se conecta a uma sessão do tmux. O tmux usa configuração própria, sem barra nem tecla de prefixo, e não lê a do usuário. O servidor é iniciado em um escopo próprio do systemd (`systemd-run --user --scope`), separado do processo da janela. As variáveis `TMUX` e `TMUX_PANE` são removidas do shell, para que os programas se comportem como em um terminal comum.
@@ -83,9 +83,9 @@ O nome e a ordem dos terminais ficam em `state.json`, gravado pela janela a cada
 
 A lista `lost` guarda, para a restauração da #5, os terminais que sumiram com o servidor. Eles não aparecem na barra lateral e continuam guardados mesmo que outro servidor seja iniciado depois. O servidor tmux também sai quando a última sessão termina. Por isso, se todos os shells terminarem com o programa fechado, os registros também vão para `lost`.
 
-O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos o histórico salvo é apagado.
+O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos o histórico e o estado salvos são apagados.
 
-A confirmação ao fechar aparece quando há um comando em primeiro plano, segundo o `/proc`. Laços só com comandos internos do shell e tarefas em segundo plano não são percebidos.
+A confirmação ao fechar aparece quando a integração do shell informa um comando em execução ou quando há um em primeiro plano, segundo o `/proc`. Sem a integração, laços só com comandos internos do shell não são percebidos. Tarefas em segundo plano nunca são.
 
 O salvamento sem janela só copia o estado do tmux para o disco. Se ele parar, os terminais continuam vivos.
 
@@ -106,6 +106,22 @@ No painel de skills e plugins, F5 atualiza, Enter mostra a descrição inteira d
 
 ### Estado do shell
 Uma integração carregada só nos terminais do programa informa início, fim, duração e código de saída de cada comando. Há suporte a zsh e bash. Em outros shells, o terminal funciona sem indicador de estado.
+
+A barra lateral mostra `●` e um cronômetro enquanto um comando roda, e `○` quando o shell está parado. A dica da linha traz o texto do comando e a duração e o código de saída do último.
+
+O shell grava uma linha em `status/<id>`, substituída no início e no fim de cada comando. Cada terminal tem o seu arquivo, então não há gravação concorrente nem crescimento. O programa cria o arquivo com `0600` e o apaga junto com o terminal; o shell nunca o recria. Os campos são separados por `\x1f`:
+
+| Campo | Conteúdo |
+|---|---|
+| 1 | Processo do shell |
+| 2 e 3 | Início e texto do comando atual, vazios com o shell parado |
+| 4 a 7 | Início, fim, código de saída e texto do último comando terminado |
+
+- **Tempo:** os instantes contam desde que a máquina ligou (`/proc/uptime`). Ajustar o relógio não afeta o cronômetro, e o tempo com a máquina suspensa é contado.
+- **Texto do comando:** até 200 caracteres, em uma linha. Pode conter segredos, como o histórico. No bash ele vem do histórico e fica vazio quando `HISTCONTROL` ou `HISTIGNORE` pode ter descartado o comando.
+- **zsh:** `ZDOTDIR` aponta para a integração só até o `.zshenv`, que restaura o valor do usuário. O resto da configuração e o histórico ficam nos lugares de sempre.
+- **bash:** a integração é o `--rcfile`, que lê o `~/.bashrc`. O `/etc/bash.bashrc` é lido antes pelo próprio bash. Ela acrescenta um item ao fim de `PROMPT_COMMAND` e um trecho ao fim de `PS0`, sem usar `trap DEBUG`. Exige bash 5.1; antes disso, o terminal fica sem indicador.
+- **Sem estado conhecido:** o indicador some quando o shell é trocado (`exec zsh`) ou morre, e enquanto outro shell interativo está aberto dentro dele.
 
 ### Estado do Claude
 Para o shell, uma sessão do Claude aberta é um único comando longo. Por isso, enquanto ela roda, o estado vem dos hooks do Claude:
@@ -167,7 +183,10 @@ Medido em um KWin aninhado, sem tela física.
 ### Limitações conhecidas
 - O VTE ignora OSC 52. Programas que só copiam por essa sequência não alcançam a área de transferência. O Claude copia pelo `wl-copy`, do pacote `wl-clipboard`.
 - Com texto selecionado ou a tela rolada para cima, a saída nova só aparece ao voltar ao fim.
-- O protótipo integra apenas o zsh. O bash fica para a #6.
+- Só o último comando terminado fica gravado. Se outro comando, já digitado, terminar em seguida com o programa fechado, o resultado do anterior se perde.
+- Recarregar um `.bashrc` que redefine `PROMPT_COMMAND` inteiro como lista, ou um `.zshrc` que redefine `precmd_functions`, deixa o terminal como processando até o comando seguinte.
+- Programas que ficam abertos, como editores, `ssh` e `sudo -s`, contam como um único comando em execução.
+- Se o `/etc/zsh/zshenv` definir `ZDOTDIR`, a integração com o zsh não é carregada.
 - Se o salvamento sem janela parar, ele só volta quando o servidor tmux for reiniciado.
 
 ## Testes
