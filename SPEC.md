@@ -71,17 +71,28 @@ Cada terminal da interface se conecta a uma sessão do tmux. O tmux usa configur
 
 Cada terminal tem um identificador interno (UUID), que é o nome da sessão no tmux e do arquivo de histórico. O nome exibido é texto livre e nunca é usado como alvo do tmux nem como nome de arquivo.
 
-O nome e a ordem dos terminais ficam em `state.json`, gravado pela janela a cada mudança. Só ela grava esse arquivo, e o tmux não guarda nomes. Campos novos precisam de valor padrão, para que arquivos antigos continuem legíveis. Ao abrir, o programa compara o arquivo com as sessões do tmux:
+Os nomes, os grupos e a ordem ficam em `state.json`, gravado pela janela a cada mudança. Só ela grava esse arquivo, e o tmux não guarda nomes. Campos novos precisam de valor padrão, para que arquivos antigos continuem legíveis. Ao abrir, o programa compara o arquivo com as sessões do tmux:
 
 | Situação | Resultado |
 |---|---|
 | Sessão viva com registro | Aparece com o nome e na ordem salvos |
 | Sessão viva sem registro | Aparece no fim, com nome padrão |
+| Sessão viva com registro em `lost` | Volta ao grupo e à posição de antes. Sem grupos, aparece no fim |
 | Registro sem sessão, com o servidor tmux ativo | O shell terminou: registro e histórico são apagados |
 | Nenhuma sessão viva | O servidor não existe mais: os registros vão para `lost`, e o histórico é mantido |
 | Arquivo ilegível | É renomeado para `state.json.ilegivel-<data>`, com aviso, e as sessões vivas aparecem com nomes padrão |
 
 A lista `lost` guarda, para a restauração da #5, os terminais que sumiram com o servidor. Eles não aparecem na barra lateral e continuam guardados mesmo que outro servidor seja iniciado depois. O servidor tmux também sai quando a última sessão termina. Por isso, se todos os shells terminarem com o programa fechado, os registros também vão para `lost`.
+
+`state.json` tem três campos:
+
+| Campo | Conteúdo |
+|---|---|
+| `terminals` | Identificador e nome dos terminais, na ordem da barra lateral |
+| `lost` | O mesmo, para os que sumiram com o servidor |
+| `layout` | Lista de `{"terminal": id}` e `{"group": {"id", "name", "collapsed", "terminals": [id]}}`, na ordem da barra lateral |
+
+`layout` inclui os identificadores de `lost`. É assim que um terminal perdido lembra o grupo e a posição: restaurá-lo é passar o registro de `lost` para `terminals`. Um grupo só guarda identificadores de terminais, então o formato não permite grupo dentro de grupo. Sem nenhum grupo, `layout` não é gravado e vale a ordem das listas, com os perdidos antes dos vivos.
 
 O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos o histórico e o estado salvos são apagados.
 
@@ -100,9 +111,24 @@ O salvamento sem janela só copia o estado do tmux para o disco. Se ele parar, o
 | Fechar terminal | Ctrl+Shift+W |
 | Próximo e anterior | Ctrl+Tab e Ctrl+Shift+Tab |
 | Copiar e colar | Ctrl+Shift+C e Ctrl+Shift+V |
+| Novo grupo | Ctrl+Shift+G |
+| Mover o terminal uma posição para cima ou para baixo | Ctrl+Shift+PageUp e Ctrl+Shift+PageDown |
+| Ir para a barra lateral | Ctrl+Shift+L |
 | Skills e plugins do Claude | Ctrl+Shift+K |
 
+Na barra lateral, as setas percorrem terminais e grupos, Shift+F10 ou a tecla Menu abre o menu do item, e Esc volta ao terminal. No cabeçalho de um grupo, Enter recolhe ou expande, a seta para a esquerda recolhe e a para a direita expande. Com o foco nele, os atalhos de novo terminal, renomear, fechar e mover valem para o grupo: abrem um terminal dentro dele, trocam o nome, apagam e movem o grupo inteiro.
+
 No painel de skills e plugins, F5 atualiza, Enter mostra a descrição inteira do item e Esc fecha.
+
+### Grupos
+- **Mover:** arrastando a linha, pelo menu ou pelo teclado. Só a linha muda de lugar. O terminal e a conexão com o tmux continuam os mesmos.
+- **Ao arrastar:** soltar sobre o cabeçalho põe o terminal no fim do grupo, e no terço de cima dele, antes do grupo. Soltar sobre um terminal põe antes ou depois dele. Soltar abaixo da lista tira do grupo.
+- **Pelo teclado:** um terminal entra nos grupos expandidos, sai deles e passa por cima dos recolhidos.
+- **Novo terminal:** abre solto, no fim da lista, salvo com o foco no cabeçalho de um grupo ou pelo menu do grupo. Abrir em um grupo recolhido o expande.
+- **Recolher:** não troca de terminal. Se o terminal aberto estiver no grupo, ele continua na tela e com o foco, e o cabeçalho mostra `◂`. Esse espaço também serve para outros avisos sobre os terminais escondidos.
+- **Ctrl+Tab:** pula os terminais de grupos recolhidos. Ao reabrir, o programa mostra o primeiro terminal visível.
+- **Apagar:** um grupo vazio é apagado sem pergunta. Nos outros, se um terminal surgir ou começar a processar com a confirmação aberta, o programa pergunta de novo. Se um terminal terminar, a confirmação continua valendo.
+- **Grupo vazio:** continua existindo, inclusive quando o último terminal dele termina ou o servidor tmux some. Se um grupo for apagado enquanto tem terminais em `lost`, eles passam a ficar soltos, na mesma posição.
 
 ### Estado do shell
 Uma integração carregada só nos terminais do programa informa início, fim, duração e código de saída de cada comando. Há suporte a zsh e bash. Em outros shells, o terminal funciona sem indicador de estado.
@@ -195,6 +221,8 @@ Medido em um KWin aninhado, sem tela física.
 - `npm --prefix tests/e2e test`: ponta a ponta, com o programa em um navegador sem tela, pelo Broadway. Antes da primeira vez, rode `npm --prefix tests/e2e ci` e, se faltar o navegador, `npm --prefix tests/e2e exec playwright install chromium-headless-shell`.
 
 O teste ponta a ponta usa pastas temporárias e barramento D-Bus próprios e limpa tudo ao sair. Para rodar dois ao mesmo tempo, dê a cada um outro `SURUBASH_E2E_DISPLAY` (padrão 102). A porta é 8080 mais esse número, ou `SURUBASH_E2E_PORT`. As imagens ficam em `tests/e2e/capturas/`.
+
+O Broadway não implementa arrastar e soltar: o GTK aborta ao começar. Por isso, o teste de arrastar abre o programa em um KWin sem tela (`kwin_wayland --virtual`), com um ponteiro simulado.
 
 ## Fora do escopo
 

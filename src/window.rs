@@ -1,3 +1,5 @@
+mod groups;
+
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
@@ -7,13 +9,17 @@ use gtk4::prelude::*;
 use gtk4::{accessible, gdk, gio, glib, pango};
 use vte4::prelude::*;
 
+use self::groups::Header;
 use crate::indicator::Indicator;
+use crate::layout::{Item, Layout, Place};
 use crate::session;
 use crate::skills_panel;
 use crate::state::{SavedTerminal, State, default_name};
 use crate::status::{self, Status};
 
 const EMPTY_PAGE: &str = "vazio";
+const MOVE_UP: &str = "<Control><Shift>Page_Up";
+const MOVE_DOWN: &str = "<Control><Shift>Page_Down";
 
 /// O `id` identifica a sessão no tmux e nos arquivos. O nome é texto livre: vive
 /// no rótulo e é copiado para o disco por `Window::save`.
@@ -39,13 +45,17 @@ struct Window {
     window: gtk4::ApplicationWindow,
     list: gtk4::ListBox,
     pages: gtk4::Stack,
+    new_group: gtk4::Button,
     /// Pai dos dois popovers. Se fosse a linha, ela ficaria com o foco e o realce
     /// de ponteiro depois de o popover fechar.
     sidebar: gtk4::Box,
     menu: gtk4::PopoverMenu,
     renaming: gtk4::Popover,
-    /// Na ordem da barra lateral.
+    /// Sem ordem definida: quem a define é `layout`.
     terminals: RefCell<Vec<Terminal>>,
+    headers: RefCell<Vec<Header>>,
+    /// Ordem e grupos. As linhas da lista a seguem, em `arrange`.
+    layout: RefCell<Layout>,
     /// Ver `State::lost`.
     lost: RefCell<Vec<SavedTerminal>>,
     /// Avisa quando um shell grava o estado. Para de avisar se sair da memória.
@@ -64,6 +74,7 @@ pub fn open(app: &gtk4::Application) {
     load_css(&ui.window);
     ui.connect_actions(app);
     ui.connect_list();
+    ui.connect_groups();
     ui.connect_status();
 
     let dir = session::data_dir();
@@ -73,15 +84,25 @@ pub fn open(app: &gtk4::Application) {
         session::forget(&dir, &ended.id);
     }
     ui.lost.replace(state.lost);
+    ui.layout.replace(state.layout.clone());
+    for group in state.layout.groups() {
+        ui.add_header(group);
+    }
     for terminal in &state.terminals {
         ui.add(&terminal.id, &terminal.name);
     }
     if live.is_empty() {
-        ui.add_new();
+        ui.add_new(None);
+    } else {
+        ui.arrange();
+        ui.save();
     }
-    ui.save();
     ui.window.present();
-    ui.show(0);
+    let order = ui.order();
+    let visible = order.iter().find(|(_, visible)| *visible);
+    if let Some((terminal, _)) = visible.or(order.first()) {
+        ui.show(terminal);
+    }
     if let Some(copy) = unreadable {
         ui.warn_unreadable(&copy);
     }
@@ -97,6 +118,8 @@ impl Window {
             .build();
         let new = icon_button("list-add-symbolic", "Novo terminal (Ctrl+Shift+T)");
         new.set_action_name(Some("win.new"));
+        let new_group = icon_button("folder-new-symbolic", "Novo grupo (Ctrl+Shift+G)");
+        new_group.set_action_name(Some("win.new-group"));
         let skills = icon_button(
             "application-x-addon-symbolic",
             "Skills e plugins do Claude (Ctrl+Shift+K)",
@@ -109,6 +132,7 @@ impl Window {
             .margin_end(6)
             .build();
         header.append(&title);
+        header.append(&new_group);
         header.append(&skills);
         header.append(&new);
 
@@ -129,10 +153,7 @@ impl Window {
         sidebar.append(&header);
         sidebar.append(&scroll);
 
-        let items = gio::Menu::new();
-        items.append(Some("Renomear"), Some("win.rename"));
-        items.append(Some("Fechar"), Some("win.close"));
-        let menu = gtk4::PopoverMenu::from_model(Some(&items));
+        let menu = gtk4::PopoverMenu::from_model(gio::MenuModel::NONE);
         menu.set_has_arrow(false);
         menu.set_halign(gtk4::Align::Start);
         menu.set_parent(&sidebar);
@@ -167,37 +188,47 @@ impl Window {
             window,
             list,
             pages,
+            new_group,
             sidebar,
             menu,
             renaming,
             terminals: RefCell::default(),
+            headers: RefCell::default(),
+            layout: RefCell::default(),
             lost: RefCell::default(),
             monitor: monitor_status(),
             ticking: Cell::default(),
         }
     }
 
-    /// Os atalhos evitam combinações usadas pelos shells e pelo Claude.
+    /// Os atalhos evitam combinações usadas pelos shells e pelo Claude. Com o foco no
+    /// cabeçalho de um grupo, os três primeiros valem para o grupo.
     fn connect_actions(self: &Rc<Self>, app: &gtk4::Application) {
         type Action = fn(&Rc<Window>);
-        let actions: [(&str, &str, Action); 6] = [
+        let actions: [(&str, &str, Action); 10] = [
             ("new", "<Control><Shift>t", |ui| {
-                ui.add_new();
-                ui.save();
-                ui.show(ui.terminals.borrow().len() - 1);
+                ui.add_new(ui.focused_group().as_deref());
             }),
             ("rename", "<Control><Shift>r", |ui| {
-                if let Some(terminal) = ui.selected() {
+                if let Some(group) = ui.focused_group() {
+                    ui.rename_group(&group);
+                } else if let Some(terminal) = ui.selected() {
                     ui.rename(&terminal);
                 }
             }),
             ("close", "<Control><Shift>w", |ui| {
-                if let Some(terminal) = ui.selected() {
+                if let Some(group) = ui.focused_group() {
+                    ui.request_delete(&group, &[]);
+                } else if let Some(terminal) = ui.selected() {
                     ui.request_close(&terminal);
                 }
             }),
-            ("next", "<Control>Tab", |ui| ui.step(1)),
-            ("previous", "<Control><Shift>Tab", |ui| ui.step(-1)),
+            ("next", "<Control>Tab", |ui| ui.step(true)),
+            ("previous", "<Control><Shift>Tab", |ui| ui.step(false)),
+            ("new-group", "<Control><Shift>g", |ui| ui.new_group()),
+            ("sidebar", "<Control><Shift>l", |ui| ui.focus_sidebar()),
+            ("move-up", MOVE_UP, |ui| ui.move_by(false)),
+            ("move-down", MOVE_DOWN, |ui| ui.move_by(true)),
             ("skills", "<Control><Shift>k", |ui| ui.open_skills()),
         ];
         for (name, accel, run) in actions {
@@ -215,10 +246,19 @@ impl Window {
             let page = ui.selected().map(|terminal| terminal.id);
             ui.pages
                 .set_visible_child_name(page.as_deref().unwrap_or(EMPTY_PAGE));
+            ui.update_headers();
         });
         let ui = self.clone();
-        self.list
-            .connect_row_activated(move |_, row| ui.show(row.index() as usize));
+        self.list.connect_row_activated(move |_, row| {
+            let id = row.widget_name();
+            if let Some(terminal) = ui.find(&id) {
+                ui.show(&terminal);
+                return;
+            }
+            // Pelo teclado, `connect_keys` trata o cabeçalho antes e mantém o foco nele.
+            ui.toggle(&id);
+            ui.focus_selected();
+        });
 
         let click = gtk4::GestureClick::builder()
             .button(gdk::BUTTON_SECONDARY)
@@ -228,13 +268,10 @@ impl Window {
             let Some(row) = ui.list.row_at_y(y as i32) else {
                 return;
             };
-            ui.show(row.index() as usize);
             let origin = gtk4::graphene::Point::new(x as f32, y as f32);
-            if let Some(point) = ui.list.compute_point(&ui.sidebar, &origin) {
-                let area = gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1);
-                ui.menu.set_pointing_to(Some(&area));
-                ui.menu.popup();
-            }
+            let point = ui.list.compute_point(&ui.sidebar, &origin);
+            let point = point.map(|point| (point.x().into(), point.y().into()));
+            ui.open_menu(&row, point);
         });
         self.list.add_controller(click);
         for popover in [self.menu.upcast_ref(), &self.renaming] {
@@ -309,11 +346,27 @@ impl Window {
         skills_panel::open(&self.window, terminal).connect_destroy(move |_| ui.focus_selected());
     }
 
-    fn add_new(self: &Rc<Self>) {
+    /// Sem grupo, o terminal fica solto no fim da barra lateral.
+    fn add_new(self: &Rc<Self>, group: Option<&str>) {
         let name = default_name(self.terminals.borrow().iter().map(|item| item.label.text()));
-        self.add(&glib::uuid_string_random(), &name);
+        let id = glib::uuid_string_random();
+        let place = group.map_or(Place::End, |group| Place::Into(group.to_owned()));
+        let item = Item::Terminal(id.to_string());
+        self.layout.borrow_mut().insert(item, &place);
+        self.add(&id, &name);
+        if let Some(terminal) = self.find(&id) {
+            self.show(&terminal);
+        }
+        match group {
+            Some(group) => self.set_collapsed(group, false),
+            None => {
+                self.arrange();
+                self.save();
+            }
+        }
     }
 
+    /// O lugar na lista vem de `layout`, que já precisa ter o `id`.
     fn add(self: &Rc<Self>, id: &str, name: &str) {
         let label = gtk4::Label::builder()
             .label(name)
@@ -324,7 +377,7 @@ impl Window {
             .build();
         let close = icon_button("window-close-symbolic", "Fechar terminal");
         let content = gtk4::Box::builder().spacing(6).build();
-        let row = gtk4::ListBoxRow::builder().child(&content).build();
+        let row = gtk4::ListBoxRow::builder().name(id).child(&content).build();
         // Sem isto, o leitor de tela trocaria o nome pela dica, que mostra o estado.
         row.update_relation(&[accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
         let indicator = Indicator::new(&row);
@@ -332,6 +385,7 @@ impl Window {
         content.append(&label);
         content.append(&indicator.time);
         content.append(&close);
+        groups::make_draggable(&row, &label);
 
         let terminal = Terminal {
             id: id.to_owned(),
@@ -367,14 +421,14 @@ impl Window {
     }
 
     fn save(&self) {
+        let layout = self.layout.borrow().clone();
+        // Os terminais avisam em qualquer ordem que o servidor sumiu.
+        let mut lost = self.lost.borrow().clone();
+        lost.sort_by_key(|item| layout.ids().position(|id| id == item.id));
         let state = State {
-            terminals: self
-                .terminals
-                .borrow()
-                .iter()
-                .map(Terminal::saved)
-                .collect(),
-            lost: self.lost.borrow().clone(),
+            terminals: self.order().iter().map(|(item, _)| item.saved()).collect(),
+            lost,
+            layout,
         };
         if let Err(error) = state.save(&session::data_dir()) {
             eprintln!("Não foi possível salvar a organização dos terminais: {error}");
@@ -400,59 +454,79 @@ impl Window {
     }
 
     fn selected(&self) -> Option<Terminal> {
-        let index = self.list.selected_row()?.index() as usize;
-        self.terminals.borrow().get(index).cloned()
+        self.find(&self.list.selected_row()?.widget_name())
     }
 
     /// Seleciona o terminal e põe o foco nele.
-    fn show(&self, index: usize) {
-        let Some(terminal) = self.terminals.borrow().get(index).cloned() else {
-            return;
-        };
+    fn show(&self, terminal: &Terminal) {
         self.list.select_row(Some(&terminal.row));
         terminal.view.grab_focus();
     }
 
-    fn step(&self, offset: isize) {
-        let Some(row) = self.list.selected_row() else {
+    /// Passa pelos terminais visíveis, em círculo. Os de grupos recolhidos são pulados.
+    fn step(&self, forward: bool) {
+        let (Some(selected), mut order) = (self.selected(), self.order()) else {
             return;
         };
-        let count = self.terminals.borrow().len() as isize;
-        self.show((row.index() as isize + offset).rem_euclid(count) as usize);
+        if !forward {
+            order.reverse();
+        }
+        let index = order.iter().position(|(item, _)| item.id == selected.id);
+        order.rotate_left(index.unwrap_or_default());
+        if let Some((next, _)) = order.iter().skip(1).find(|(_, visible)| *visible) {
+            self.show(next);
+        }
     }
 
     fn rename(self: &Rc<Self>, terminal: &Terminal) {
+        let (label, name) = (terminal.label.clone(), terminal.label.text());
+        self.ask_name(&terminal.row, &name, "Nome do terminal", move |_, name| {
+            label.set_text(name);
+        });
+    }
+
+    /// Pede um nome ao lado de `anchor`. Um nome vazio equivale a desistir.
+    fn ask_name(
+        self: &Rc<Self>,
+        anchor: &impl IsA<gtk4::Widget>,
+        current: &str,
+        description: &str,
+        apply: impl Fn(&Rc<Self>, &str) + 'static,
+    ) {
         let entry = gtk4::Entry::builder()
-            .text(terminal.label.text())
+            .text(current)
+            .placeholder_text(description)
             .width_chars(25)
             .truncate_multiline(true)
             .build();
-        entry.update_property(&[accessible::Property::Label("Nome do terminal")]);
-        let (ui, label) = (Rc::downgrade(self), terminal.label.clone());
+        entry.update_property(&[accessible::Property::Label(description)]);
+        let ui = Rc::downgrade(self);
         entry.connect_activate(move |entry| {
             let Some(ui) = ui.upgrade() else {
                 return;
             };
             let name = entry.text();
             if !name.trim().is_empty() {
-                label.set_text(name.trim());
+                apply(&ui, name.trim());
                 ui.save();
             }
             ui.renaming.popdown();
         });
         self.renaming.set_child(Some(&entry));
-        if let Some(row) = terminal.row.compute_bounds(&self.sidebar) {
-            let (x, y) = (row.x() as i32, row.y() as i32);
-            let area = gdk::Rectangle::new(x, y, row.width() as i32, row.height() as i32);
-            self.renaming.set_pointing_to(Some(&area));
-        }
+        self.renaming.set_pointing_to(Some(&self.area_of(anchor)));
         self.renaming.popup();
         entry.grab_focus();
     }
 
+    fn area_of(&self, widget: &impl IsA<gtk4::Widget>) -> gdk::Rectangle {
+        let area = widget.compute_bounds(&self.sidebar);
+        let area = area.unwrap_or_else(gtk4::graphene::Rect::zero);
+        let (x, y) = (area.x() as i32, area.y() as i32);
+        gdk::Rectangle::new(x, y, area.width() as i32, area.height() as i32)
+    }
+
     fn request_close(self: &Rc<Self>, terminal: &Terminal) {
-        // Sem conseguir verificar, é mais seguro perguntar do que encerrar um comando.
-        if !session::is_busy(session::SOCKET, &session::data_dir(), &terminal.id).unwrap_or(true) {
+        if !Self::is_busy(terminal) {
             self.close(terminal);
             return;
         }
@@ -472,37 +546,43 @@ impl Window {
         });
     }
 
-    /// A linha sai da lista quando a sessão termina, em `connect_child_exited`.
+    /// A linha sai sem esperar o cliente do tmux, para que um grupo possa ser apagado
+    /// logo depois dos terminais dele.
     fn close(&self, terminal: &Terminal) {
         // Um terminal que não chegou a abrir não tem processo para terminar.
-        if terminal.view.pty().is_none() {
-            session::forget(&session::data_dir(), &terminal.id);
-            self.remove(&terminal.id);
+        if terminal.view.pty().is_some()
+            && let Err(error) = session::close(session::SOCKET, &terminal.id)
+        {
+            crate::show_error(&terminal.view, &error.to_string());
             return;
         }
-        if let Err(error) = session::close(session::SOCKET, &terminal.id) {
-            crate::show_error(&terminal.view, &error.to_string());
-        }
+        session::forget(&session::data_dir(), &terminal.id);
+        self.remove(&terminal.id);
     }
 
+    /// Um terminal em `lost` some da lista, mas o lugar dele continua em `layout`.
     fn remove(&self, id: &str) {
-        let Some(index) = self
-            .terminals
-            .borrow()
-            .iter()
-            .position(|item| item.id == id)
-        else {
+        let order = self.order();
+        let Some(index) = order.iter().position(|(item, _)| item.id == id) else {
             return;
         };
         let was_selected = self.selected().is_some_and(|item| item.id == id);
-        let terminal = self.terminals.borrow_mut().remove(index);
+        if self.lost.borrow().iter().all(|item| item.id != id) {
+            self.layout.borrow_mut().remove_terminal(id);
+        }
+        self.terminals.borrow_mut().retain(|item| item.id != id);
+        let (terminal, _) = &order[index];
         self.list.remove(&terminal.row);
         self.pages.remove(&terminal.view);
+        self.arrange();
         self.save();
         if was_selected {
             self.renaming.popdown();
-            let last = self.terminals.borrow().len().saturating_sub(1);
-            self.show(index.min(last));
+            let mut near = order[index + 1..].iter().chain(order[..index].iter().rev());
+            let visible = near.clone().find(|(_, visible)| *visible);
+            if let Some((next, _)) = visible.or_else(|| near.next()) {
+                self.show(next);
+            }
         }
     }
 }
@@ -515,10 +595,15 @@ fn monitor_status() -> Option<gio::FileMonitor> {
 }
 
 /// O tema padrão do GTK pinta de branco o botão da linha selecionada, que tem
-/// fundo claro.
+/// fundo claro. As outras regras mostram onde vai cair a linha arrastada.
 fn load_css(window: &gtk4::ApplicationWindow) {
     let css = gtk4::CssProvider::new();
-    css.load_from_data(".navigation-sidebar row:selected button { color: inherit; }");
+    css.load_from_data(
+        ".navigation-sidebar row:selected button { color: inherit; }
+        row.drop-before { box-shadow: inset 0 2px currentColor; }
+        row.drop-after { box-shadow: inset 0 -2px currentColor; }
+        row.drop-into { box-shadow: inset 0 0 0 2px currentColor; }",
+    );
     gtk4::style_context_add_provider_for_display(
         &WidgetExt::display(window),
         &css,

@@ -129,12 +129,17 @@ export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
   let program;
   const app = {
     dir,
+    env,
+    run,
     page,
     tmux,
     sessions,
     async open() {
+      await until("janela anterior fora da tela", async () => !(await app.surfaces()));
       program = run("dbus-run-session", ["--", BINARY]);
       await until("terminal conectado", () => tmux("list-clients"));
+      // O cliente do tmux pode chegar antes da janela, e as teclas se perderiam.
+      if (env.GDK_BACKEND === "broadway") await until("janela visível", app.surfaces);
     },
     async waitExit() {
       await until("programa encerrado", () => program.exitCode !== null);
@@ -179,6 +184,8 @@ export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
     async stop() {
       await browser.close();
       stop();
+      // O próximo teste usa a mesma porta.
+      await until("Broadway encerrado", async () => !(await portIsOpen()));
     },
   };
   await app.open();
