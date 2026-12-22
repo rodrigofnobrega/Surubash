@@ -14,6 +14,7 @@ describe("estado dos agentes Claude", { skip: !CLAUDE && "sem o Claude instalado
   const sidebar = async () =>
     (await app.page.screenshot({ clip: { x: 14, y: 100, width: 206, height: 160 } })).toString("base64");
   const changes = (what, before) => until(what, async () => (await sidebar()) !== before);
+  const isAsking = (id) => app.screen(id).includes("Do you want to proceed?");
   const notified = () => ui.notifications().filter(({ title }) => title);
   const newTerminal = async () => {
     const old = app.sessions();
@@ -91,19 +92,37 @@ describe("estado dos agentes Claude", { skip: !CLAUDE && "sem o Claude instalado
 
     await keyboard.press("Control+Shift+Tab");
     await until("notificação retirada", () => ui.notifications().some(({ closed }) => closed === notified()[0].id));
-    const waiting = await sidebar();
     await until("pergunta na tela", () => /❯ 1\. Yes/.test(app.screen(one)));
     await keyboard.press("ArrowDown");
     await until("navegou", () => /❯ 2\./.test(app.screen(one)));
     await keyboard.press("ArrowUp");
     await until("voltou", () => /❯ 1\./.test(app.screen(one)));
     assert.ok(ui.isWaiting(one), "as setas só navegam");
+    // Um número no comentário da resposta, aberto com Tab, não responde nada.
+    await keyboard.press("Tab");
+    await keyboard.type("1 comentario");
+    await until("comentário", () => app.screen(one).includes("1 comentario"));
+    await sleep(1500);
+    assert.ok(isAsking(one) && ui.isWaiting(one), "a pergunta continua aberta");
+    await app.screenshot("claude-comentario");
+    const waiting = await sidebar();
     await keyboard.press("Enter");
     // Antes de a ferramenta terminar, que é quando vem o próximo hook.
     await until("processando", () => ui.isRunning(one), 2000);
     await changes("linha processando", waiting);
     assert.ok(ui.isRunning(one));
     await app.screenshot("claude-aprovado");
+    await until("fim do turno", () => ui.isIdle(one));
+
+    // O Claude ignora a tecla que chega junto com a pergunta. Aceita ou não, o estado segue a tela.
+    await ui.say(one, "execute sleep 4; touch outro");
+    await until("pergunta na tela", () => isAsking(one));
+    await keyboard.press("Enter");
+    await sleep(1500);
+    assert.equal(ui.isWaiting(one), isAsking(one));
+    if (isAsking(one)) await keyboard.press("Enter");
+    await until("processando", () => ui.isRunning(one), 2000);
+    assert.ok(!isAsking(one));
     await until("fim do turno", () => ui.isIdle(one));
 
     // Em foco, uma pergunta não avisa. Recusar também tira a espera.

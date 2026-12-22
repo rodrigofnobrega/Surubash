@@ -197,7 +197,7 @@ Para o shell, uma sessão do Claude aberta é um único comando longo. Por isso,
 | `SessionStart`, `SessionEnd` | Associa ou desassocia a sessão do terminal |
 
 - **Pedido:** `PermissionRequest` dispara na hora em que ele aparece, também para perguntas do agente. `Notification` com `permission_prompt` só chega cerca de 6 segundos depois e não é usada.
-- **Resposta:** nenhum evento dispara na aprovação, e o primeiro só vem quando a ferramenta termina. Por isso, Enter ou um número de 1 a 9 digitado no terminal que espera uma permissão conta como resposta. As setas só navegam. Em perguntas do agente e na aprovação de um plano, vale o hook, que chega logo após a resposta. Recusar dispara `Interrupt`. Se a inferência errar, o próximo evento corrige.
+- **Resposta:** nenhum evento dispara na aprovação, e o primeiro só vem quando a ferramenta termina. Por isso, conta como resposta um Enter ou um número de 1 a 9 digitado no terminal que espera uma permissão, seguido da troca do título do terminal de `✳` (parado) para `◐` ou `◑` (trabalhando). Só a tecla não basta: o Claude ignora a que chega nos primeiros instantes da pergunta. Sem a confirmação, como em uma versão com outro título, o terminal continua esperando até o próximo evento. Em perguntas do agente e na aprovação de um plano, vale o hook, que chega logo após a resposta. Recusar dispara `Interrupt`.
 - **Ferramentas em paralelo:** só o fim da ferramenta que pediu a permissão, ou o do lote dela, tira a espera.
 - **Fila:** uma mensagem enviada no meio de um turno entra nele depois do próximo lote de ferramentas. Se não houver outro, ela abre o turno seguinte, contado desde o envio.
 - **Fim de turno:** um de 10 segundos ou mais segue `alert::is_due`. Interromper não gera aviso, e um erro da API aparece como `erro 1`. Sair do Claude não gera aviso pela sessão inteira.
@@ -261,7 +261,6 @@ Medido em um KWin aninhado, sem tela física.
 - Um terminal aberto por uma versão anterior aos avisos grava só o último comando. Nele, um comando curto apaga a tarefa longa que terminou com o programa fechado. Na primeira abertura depois da atualização, uma tarefa longa já vista pode aparecer destacada.
 - Clicar em uma notificação só funciona com o programa aberto. Por isso ele retira as que restam ao fechar, e o destaque continua.
 - Recarregar um `.bashrc` que redefine `PROMPT_COMMAND` inteiro como lista, ou um `.zshrc` que redefine `precmd_functions`, deixa o terminal como processando até o comando seguinte.
-- Com o Claude, um número digitado no comentário de um pedido de permissão conta como resposta até o evento seguinte.
 - Uma conversa suspensa com Ctrl+Z não é retomada após reiniciar.
 - Um terminal aberto por uma versão anterior à integração com o Claude mostra só o indicador comum.
 - Programas que ficam abertos, como editores, `ssh` e `sudo -s`, contam como um único comando em execução.

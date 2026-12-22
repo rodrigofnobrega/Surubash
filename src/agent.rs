@@ -279,11 +279,12 @@ pub fn terminal() -> Option<(PathBuf, String)> {
     Some((env::var_os(DATA)?.into(), id))
 }
 
-/// A pessoa respondeu ao pedido de permissão. Nenhum hook avisa isso, e o próximo só vem
-/// quando a ferramenta termina.
-pub fn answer(dir: &Path, id: &str) -> io::Result<()> {
+/// A pessoa respondeu ao pedido de permissão feito em `since`. Nenhum hook avisa isso, e
+/// o próximo só vem quando a ferramenta termina. Um pedido mais novo continua esperando.
+pub fn answer(dir: &Path, id: &str, since: Duration) -> io::Result<()> {
     update(dir, id, |agent| {
-        if agent.asked.take().is_some() {
+        if agent.asked.is_some() && agent.waiting == Some(since) {
+            agent.asked = None;
             agent.waiting = None;
         }
     })
@@ -582,16 +583,17 @@ mod tests {
     #[test]
     fn a_resposta_pelo_teclado_so_vale_para_permissoes() {
         let data = Data::new("tecla");
-        let waiting = |tool: &str| {
+        let waiting = |tool: &str, since: u64| {
             let mut agent = started();
             let event = json!({"tool_name": tool});
             apply(&mut agent, &[(6, "PermissionRequest", event)]);
             data.write(&agent);
-            answer(&data.0, "a").unwrap();
+            answer(&data.0, "a", seconds(since)).unwrap();
             load(&data.0, "a").unwrap().waiting
         };
-        assert_eq!(waiting("Bash"), None);
-        assert_eq!(waiting("AskUserQuestion"), Some(seconds(6)));
+        assert_eq!(waiting("Bash", 6), None);
+        assert_eq!(waiting("Bash", 5), Some(seconds(6)), "pedido anterior");
+        assert_eq!(waiting("AskUserQuestion", 6), Some(seconds(6)));
     }
 
     #[test]
