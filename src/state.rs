@@ -4,6 +4,7 @@ use std::{fs, io, mem};
 
 use serde::{Deserialize, Serialize};
 
+use crate::layout::Layout;
 use crate::session;
 
 const FILE: &str = "state.json";
@@ -18,6 +19,10 @@ pub struct State {
     /// Terminais que sumiram junto com o servidor tmux, sem que ninguém os
     /// fechasse. Ficam guardados, com o histórico, para serem restaurados.
     pub lost: Vec<SavedTerminal>,
+    /// Grupos e posição de todos os terminais, inclusive os de `lost`. Sem grupos não
+    /// é gravada, e vale a ordem das duas listas.
+    #[serde(skip_serializing_if = "Layout::has_no_groups")]
+    pub layout: Layout,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +62,14 @@ impl State {
     /// programa fechado. O servidor tmux sai com a última sessão, então nenhuma
     /// sessão viva quer dizer que ele não existe, e nesse caso nada é descartado.
     pub fn reconcile(&mut self, live: &[String]) -> Vec<SavedTerminal> {
+        let ended = self.match_live(live);
+        let known = self.lost.iter().chain(&self.terminals);
+        self.layout
+            .complete(known.map(|terminal| terminal.id.as_str()));
+        ended
+    }
+
+    fn match_live(&mut self, live: &[String]) -> Vec<SavedTerminal> {
         if live.is_empty() {
             self.lost.append(&mut self.terminals);
             return Vec::new();
@@ -113,6 +126,7 @@ mod tests {
         let mut state = State {
             terminals: saved(&[("c", "api"), ("x", "fim"), ("a", "Terminal 1")]),
             lost: saved(&[("z", "antigo")]),
+            ..State::default()
         };
         let ended = state.reconcile(&ids(&["a", "b", "c"]));
         assert_eq!(ended, saved(&[("x", "fim")]));
@@ -149,6 +163,7 @@ mod tests {
         let state = State {
             terminals: saved(&[("a", "nome \"livre\" ção")]),
             lost: saved(&[("b", "web")]),
+            ..State::default()
         };
         state.save(&dir).unwrap();
         assert_eq!(State::load(&dir), (state, None));
@@ -167,6 +182,73 @@ mod tests {
             assert!(!path.exists());
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Arquivo real, gravado pela versão anterior aos grupos.
+    const WITHOUT_GROUPS: &str = r#"{
+  "terminals": [
+    {
+      "id": "f2576f02-903d-4988-84ef-51fb6c1e48ca",
+      "name": "contador"
+    },
+    {
+      "id": "756c727b-a721-4c8c-a1ce-ff4a40fc00e2",
+      "name": "Terminal 1"
+    }
+  ],
+  "lost": []
+}"#;
+
+    #[test]
+    fn arquivo_sem_grupos_continua_legivel_e_igual() {
+        let mut state: State = serde_json::from_str(WITHOUT_GROUPS).unwrap();
+        let live: Vec<_> = state.terminals.iter().map(|item| item.id.clone()).collect();
+        assert!(state.reconcile(&live).is_empty());
+        assert_eq!(state.layout.ids().collect::<Vec<_>>(), live);
+        let written = serde_json::to_string_pretty(&state).unwrap();
+        assert_eq!(written, WITHOUT_GROUPS);
+    }
+
+    const WITH_GROUPS: &str = r#"{
+        "terminals": [{"id":"a","name":"A"},{"id":"b","name":"B"},{"id":"c","name":"C"}],
+        "layout": [
+            {"terminal":"a"},
+            {"group":{"id":"G","name":"api","collapsed":true,"terminals":["b"]}},
+            {"group":{"id":"H","name":"vazio"}},
+            {"terminal":"c"}
+        ]
+    }"#;
+
+    fn order(state: &State) -> Vec<&str> {
+        state.layout.ids().collect()
+    }
+
+    #[test]
+    fn grupos_e_posicoes_sobrevivem_a_perda_do_servidor() {
+        let mut state: State = serde_json::from_str(WITH_GROUPS).unwrap();
+        let layout = state.layout.clone();
+        assert!(state.reconcile(&[]).is_empty());
+        assert_eq!(state.layout, layout);
+
+        state.terminals = saved(&[("n", "Terminal 1")]);
+        state.reconcile(&ids(&["n"]));
+        let written = serde_json::to_string(&state).unwrap();
+        let mut state: State = serde_json::from_str(&written).unwrap();
+        assert_eq!(state.lost, saved(&[("a", "A"), ("b", "B"), ("c", "C")]));
+        assert_eq!(order(&state), ["a", "G", "b", "H", "c", "n"]);
+        assert_eq!(state.layout.group_of("b").unwrap().name, "api");
+
+        state.reconcile(&ids(&["n", "b"]));
+        assert_eq!(state.layout.group_of("b").unwrap().id, "G");
+        assert!(state.layout.group("G").unwrap().collapsed);
+    }
+
+    #[test]
+    fn grupo_continua_quando_o_ultimo_terminal_termina() {
+        let mut state: State = serde_json::from_str(WITH_GROUPS).unwrap();
+        let ended = state.reconcile(&ids(&["a", "c"]));
+        assert_eq!(ended, saved(&[("b", "B")]));
+        assert_eq!(order(&state), ["a", "G", "H", "c"]);
     }
 
     #[test]
