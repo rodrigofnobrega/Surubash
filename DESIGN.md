@@ -91,7 +91,7 @@ Linha com a classe `group`; dentro, `arrow`, `name` e `count`.
 Um grupo aberto não repete o alerta: as próprias linhas o mostram.
 
 ### Agente Claude e contexto
-A linha ganha a classe `agent` e uma segunda linha de texto, com a classe `context`, sob o nome. É ela que identifica o agente.
+A linha ganha a classe `agent` e uma segunda linha de texto, com a classe `context`, sob o nome. É ela que identifica o agente. Até a #9 trazer o contexto, o texto é só `Claude`.
 
 | Estado | Classe | Texto |
 |---|---|---|

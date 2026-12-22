@@ -101,8 +101,11 @@ Os outros arquivos ficam em pastas com um arquivo por terminal, de nome `<id>`:
 | `folder` | Caminho da pasta atual | Salvamento sem janela, a cada 10 segundos |
 | `status` | Estado do shell | Integração do shell |
 | `restore` | Texto mostrado acima do shell novo. Some 2 segundos depois | Janela, ao restaurar |
-| `seen` | Aviso já visto | Janela |
+| `seen` | Aviso já visto. O dos turnos do Claude fica em `<id>.claude` | Janela |
 | `ended` | Vazio: marca o fim voluntário do shell | tmux |
+| `agent` | Estado do Claude | Hooks do Claude e janela, com trava |
+| `settings` | Opções passadas ao Claude: os hooks e o `--settings` do usuário | Função `claude` |
+| `resume` | Conversa a retomar quando o terminal for aberto | Janela, ao restaurar |
 
 O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos os arquivos salvos do terminal são apagados.
 
@@ -161,7 +164,7 @@ O shell grava uma linha em `status/<id>`, substituída no início e no fim de ca
 | 1 | Processo do shell |
 | 2 e 3 | Início e texto do comando atual, vazios com o shell parado |
 | 4 a 7 | Início, fim, código de saída e texto do último comando terminado |
-| 8 a 11 | O mesmo, da última tarefa de 10 segundos ou mais. Só existem depois da primeira |
+| 8 a 11 | O mesmo, da última tarefa de 10 segundos ou mais. Só existem depois da primeira. Se só houve sessões do Claude, o 8 é um traço |
 
 - **Tempo:** os instantes contam desde que a máquina ligou (`/proc/uptime`). Ajustar o relógio não afeta o cronômetro, e o tempo com a máquina suspensa é contado.
 - **Texto do comando:** até 200 caracteres, em uma linha. Pode conter segredos, como o histórico. No bash ele vem do histórico e fica vazio quando `HISTCONTROL` ou `HISTIGNORE` pode ter descartado o comando.
@@ -170,13 +173,13 @@ O shell grava uma linha em `status/<id>`, substituída no início e no fim de ca
 - **Sem estado conhecido:** o indicador some quando o shell é trocado (`exec zsh`) ou morre, e enquanto outro shell interativo está aberto dentro dele.
 
 ### Avisos
-Uma só regra, `alert::is_due`, decide se um fim gera aviso: a tarefa durou 10 segundos ou mais e o terminal não está em foco. A #8 usa a mesma regra para os turnos do Claude.
+Uma só regra, `alert::is_due`, decide se um fim gera aviso: a tarefa durou 10 segundos ou mais e o terminal não está em foco. Os turnos do Claude seguem a mesma regra.
 
 - **Em foco:** o terminal selecionado, com a janela ativa. Com um diálogo ou o painel de skills na frente, nenhum terminal está em foco.
 - **Destaque:** o ladrilho de concluída com `feito`, ou o de erro com `erro N`, no lugar do estado do shell e do cronômetro, que continuam na dica. Fica até o terminal ser aberto e sobrevive a fechar o programa.
 - **Ao reabrir:** o programa mostra um terminal por conta própria. O destaque dele só some com a primeira tecla ou o primeiro clique na janela.
 - **Interrupção:** Ctrl+C (código 130) e Ctrl+Z (148) não geram aviso nem destaque, porque são ação da própria pessoa.
-- **Grupo recolhido:** o cabeçalho mostra o símbolo e quantos terminais têm aquele resultado. Com sucesso e erro juntos, o erro prevalece.
+- **Grupo recolhido:** o cabeçalho mostra o símbolo e quantos terminais têm aquele resultado. Prevalece o agente que espera a pessoa, depois o erro.
 - **Notificação:** uma por terminal, trocada pela seguinte. O nome e o comando vão no título, que é sempre texto puro; no corpo, o KDE interpretaria marcação. Abrir ou fechar o terminal a retira.
 - **Clique:** traz a janela, abre o terminal, sem expandir o grupo, e fecha o painel ou o diálogo que estiver na frente, o que equivale a cancelar. No Wayland, a janela usa a autorização que o serviço de notificações envia (`ActivationToken`), porque o GIO não a repassa.
 - **Já visto:** `seen/<id>` guarda o início e o fim da última tarefa longa vista. Os instantes recomeçam quando a máquina liga, então só servem para reconhecer a mesma tarefa, e não para saber qual é a mais nova.
@@ -187,16 +190,29 @@ Para o shell, uma sessão do Claude aberta é um único comando longo. Por isso,
 | Evento | Estado |
 |---|---|
 | `UserPromptSubmit` | Processando |
-| `Stop`, `Interrupt` | Parado |
+| `Stop`, `StopFailure`, `Interrupt` | Parado |
 | `PermissionRequest`, `Notification` (`agent_needs_input`, `elicitation_dialog`) | Esperando você |
-| `PostToolUse`, `PostToolBatch` | Processando, após um pedido de permissão aprovado |
+| `PostToolUse`, `PostToolUseFailure`, `PostToolBatch` | Processando, após um pedido de permissão aprovado |
+| `Notification` (`idle_prompt`) | Parado, se algum fim de turno não tiver sido informado |
 | `SessionStart`, `SessionEnd` | Associa ou desassocia a sessão do terminal |
 
-`PermissionRequest` dispara na hora em que o pedido aparece. `Notification` com `permission_prompt` só chega cerca de 6 segundos depois.
+- **Pedido:** `PermissionRequest` dispara na hora em que ele aparece, também para perguntas do agente. `Notification` com `permission_prompt` só chega cerca de 6 segundos depois e não é usada.
+- **Resposta:** nenhum evento dispara na aprovação, e o primeiro só vem quando a ferramenta termina. Por isso, Enter ou um número de 1 a 9 digitado no terminal que espera uma permissão conta como resposta. As setas só navegam. Em perguntas do agente e na aprovação de um plano, vale o hook, que chega logo após a resposta. Recusar dispara `Interrupt`. Se a inferência errar, o próximo evento corrige.
+- **Ferramentas em paralelo:** só o fim da ferramenta que pediu a permissão, ou o do lote dela, tira a espera.
+- **Fila:** uma mensagem enviada no meio de um turno entra nele depois do próximo lote de ferramentas. Se não houver outro, ela abre o turno seguinte, contado desde o envio.
+- **Fim de turno:** um de 10 segundos ou mais segue `alert::is_due`. Interromper não gera aviso, e um erro da API aparece como `erro 1`. Sair do Claude não gera aviso pela sessão inteira.
+- **Esperando você:** avisa seja qual for a duração, exceto no terminal em foco. O destaque só sai com a resposta, mesmo com o terminal aberto. Ao reabrir o programa, há só o destaque.
+- **Validade:** o estado só vale enquanto o processo do Claude existe e o shell tem um comando em execução. Morto, suspenso com Ctrl+Z ou encerrado, vale o indicador comum. Um agente suspenso volta com a primeira mensagem.
+- **Outros usos:** `claude -p`, os subcomandos e `--version` não marcam o terminal. Nos dois últimos nenhum hook dispara, e o `-p` é reconhecido por `CLAUDE_CODE_ENTRYPOINT`.
+- **Fechar:** um agente parado não conta como processando ao apagar um grupo. Fechar o terminal dele pede confirmação mesmo assim, porque há uma conversa aberta.
 
-Nenhum evento dispara no momento da aprovação. O primeiro é o `PostToolUse`, quando a ferramenta termina. Se a ferramenta demorar, o terminal continua como "esperando você" durante a execução. A #8 decide se isso é aceitável ou se a interface infere a resposta pela tecla digitada. Negar o pedido dispara `Interrupt`.
+**Integração.** A integração do shell define uma função `claude`, que chama `surubash --claude`. Ele grava as opções em `settings/<id>`, acrescenta `--settings` com esse arquivo e vira o Claude, no mesmo processo. Nada é escrito no `settings.json`, e os hooks do usuário continuam rodando. Com `--settings` repetido, o Claude 2.1.356 só usa o último. Por isso o do usuário é somado ao do programa em vez de passar ao lado dele. A statusline da #9 entra no mesmo arquivo. Se as opções do usuário forem inválidas, o Claude abre sem os hooks e mostra o próprio erro.
 
-Hooks e statusline são passados por `claude --settings`, sem editar o `settings.json`. A integração do shell define uma função `claude` que acrescenta esse parâmetro, e a retomada com `--resume` usa o mesmo caminho. Se o Claude for chamado pelo caminho completo do executável, a função não é usada e o terminal mostra só o indicador comum. Se o usuário já tiver uma statusline, a saída dela é preservada.
+Um alias do usuário continua valendo e chega à função. Uma função `claude` do usuário fica no lugar da do programa. Com ela, com um alias para o caminho completo ou com o executável chamado pelo caminho, o terminal mostra só o indicador comum.
+
+**Gravação.** Cada hook executa `surubash --hook`, que não abre janela, não escreve nada e nunca falha para o Claude. Ele leva cerca de 20 ms e altera `agent/<id>` no lugar, com trava. Como em `status`, o arquivo é criado e apagado pelo programa, e um hook atrasado não o recria. Ele guarda o processo, a conversa, a pasta, o turno, a espera e o último turno longo, mas não o texto das mensagens nem o das ferramentas.
+
+**Retomada.** Ao restaurar um terminal, a conversa vai para `resume/<id>` se o comando que a abriu ainda estava em execução quando o shell morreu. Sair do Claude a encerra. Um sinal, como no desligamento, não. Sem nenhuma mensagem, não há o que retomar. O shell abre na pasta da conversa e, na primeira vez que a pessoa abre o terminal, a janela digita nele `claude --resume <id>`. Assim valem a função, os aliases e o ambiente do usuário. O terminal que o programa mostra ao iniciar conta como aberto. Só um UUID válido é usado. Se a conversa não existir mais, o Claude mostra o motivo e o shell continua. Se o registro for inválido, o motivo aparece acima do prompt.
 
 ### Contexto, skills e plugins
 - **Contexto:** `context_window.used_percentage`, da statusline. Pode vir nulo no início e após compactar.
@@ -245,6 +261,9 @@ Medido em um KWin aninhado, sem tela física.
 - Um terminal aberto por uma versão anterior aos avisos grava só o último comando. Nele, um comando curto apaga a tarefa longa que terminou com o programa fechado. Na primeira abertura depois da atualização, uma tarefa longa já vista pode aparecer destacada.
 - Clicar em uma notificação só funciona com o programa aberto. Por isso ele retira as que restam ao fechar, e o destaque continua.
 - Recarregar um `.bashrc` que redefine `PROMPT_COMMAND` inteiro como lista, ou um `.zshrc` que redefine `precmd_functions`, deixa o terminal como processando até o comando seguinte.
+- Com o Claude, um número digitado no comentário de um pedido de permissão conta como resposta até o evento seguinte.
+- Uma conversa suspensa com Ctrl+Z não é retomada após reiniciar.
+- Um terminal aberto por uma versão anterior à integração com o Claude mostra só o indicador comum.
 - Programas que ficam abertos, como editores, `ssh` e `sudo -s`, contam como um único comando em execução.
 - Se o `/etc/zsh/zshenv` definir `ZDOTDIR`, a integração com o zsh não é carregada.
 - Um `exit` nos 2 segundos seguintes à restauração não conta como voluntário, e o terminal volta na próxima abertura. É o que protege o histórico se o shell novo não conseguir abrir.
@@ -258,6 +277,8 @@ Medido em um KWin aninhado, sem tela física.
 - `npm --prefix tests/e2e test`: ponta a ponta, com o programa em um navegador sem tela, pelo Broadway. Antes da primeira vez, rode `npm --prefix tests/e2e ci` e, se faltar o navegador, `npm --prefix tests/e2e exec playwright install chromium-headless-shell`.
 
 O teste ponta a ponta usa pastas temporárias e barramento D-Bus próprios e limpa tudo ao sair. Para rodar dois ao mesmo tempo, dê a cada um outro `SURUBASH_E2E_DISPLAY` (padrão 102). A porta é 8080 mais esse número, ou `SURUBASH_E2E_PORT`. As imagens ficam em `tests/e2e/capturas/`.
+
+Os testes do Claude usam o executável de verdade, com uma API falsa em `127.0.0.1`, uma chave fictícia e `CLAUDE_CONFIG_DIR` temporário. Ele é procurado em `~/.local/share/claude/versions`, ou no caminho em `SURUBASH_E2E_CLAUDE`. Sem ele, esses testes são pulados.
 
 O Broadway não implementa arrastar e soltar: o GTK aborta ao começar. Por isso, o teste de arrastar abre o programa em um KWin sem tela (`kwin_wayland --virtual`), com um ponteiro simulado.
 
