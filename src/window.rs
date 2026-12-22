@@ -5,7 +5,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible, gdk, gio, glib, pango};
 use vte4::prelude::*;
 
-use crate::session;
+use crate::{session, skills_panel};
 
 const EMPTY_PAGE: &str = "vazio";
 
@@ -66,6 +66,11 @@ impl Window {
             .build();
         let new = icon_button("list-add-symbolic", "Novo terminal (Ctrl+Shift+T)");
         new.set_action_name(Some("win.new"));
+        let skills = icon_button(
+            "application-x-addon-symbolic",
+            "Skills e plugins do Claude (Ctrl+Shift+K)",
+        );
+        skills.set_action_name(Some("win.skills"));
         let header = gtk4::Box::builder()
             .margin_top(6)
             .margin_bottom(6)
@@ -73,6 +78,7 @@ impl Window {
             .margin_end(6)
             .build();
         header.append(&title);
+        header.append(&skills);
         header.append(&new);
 
         let list = gtk4::ListBox::builder()
@@ -141,7 +147,7 @@ impl Window {
     /// Os atalhos evitam combinações usadas pelos shells e pelo Claude.
     fn connect_actions(self: &Rc<Self>, app: &gtk4::Application) {
         type Action = fn(&Rc<Window>);
-        let actions: [(&str, &str, Action); 5] = [
+        let actions: [(&str, &str, Action); 6] = [
             ("new", "<Control><Shift>t", |ui| {
                 ui.add(&glib::uuid_string_random());
                 ui.show(ui.terminals.borrow().len() - 1);
@@ -158,6 +164,7 @@ impl Window {
             }),
             ("next", "<Control>Tab", |ui| ui.step(1)),
             ("previous", "<Control><Shift>Tab", |ui| ui.step(-1)),
+            ("skills", "<Control><Shift>k", |ui| ui.open_skills()),
         ];
         for (name, accel, run) in actions {
             let action = gio::SimpleAction::new(name, None);
@@ -198,12 +205,20 @@ impl Window {
         self.list.add_controller(click);
         for popover in [self.menu.upcast_ref(), &self.renaming] {
             let ui = self.clone();
-            popover.connect_closed(move |_| {
-                if let Some(terminal) = ui.selected() {
-                    terminal.view.grab_focus();
-                }
-            });
+            popover.connect_closed(move |_| ui.focus_selected());
         }
+    }
+
+    fn focus_selected(&self) {
+        if let Some(terminal) = self.selected() {
+            terminal.view.grab_focus();
+        }
+    }
+
+    fn open_skills(self: &Rc<Self>) {
+        let terminal = self.selected().map(|terminal| terminal.id);
+        let ui = self.clone();
+        skills_panel::open(&self.window, terminal).connect_destroy(move |_| ui.focus_selected());
     }
 
     fn add(self: &Rc<Self>, id: &str) {
@@ -371,7 +386,7 @@ fn load_css(window: &gtk4::ApplicationWindow) {
     );
 }
 
-fn icon_button(icon: &str, description: &str) -> gtk4::Button {
+pub fn icon_button(icon: &str, description: &str) -> gtk4::Button {
     let button = gtk4::Button::builder()
         .icon_name(icon)
         .tooltip_text(description)

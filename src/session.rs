@@ -1,5 +1,7 @@
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -111,6 +113,15 @@ fn scope_command(options: &[&str]) -> Vec<String> {
 
 fn scope(id: &str) -> String {
     format!("surubash-{id}.scope")
+}
+
+/// Pasta atual do programa em primeiro plano no terminal.
+pub fn current_dir(socket: &str, id: &str) -> Option<PathBuf> {
+    let target = format!("={id}:");
+    let args = ["display", "-p", "-t", &target, "#{pane_current_path}"];
+    let mut path = tmux(socket, &args).ok()??;
+    path.pop_if(|byte| *byte == b'\n');
+    Some(PathBuf::from(OsString::from_vec(path))).filter(|path| path.is_dir())
 }
 
 /// Diz se há um comando em primeiro plano: nesse caso, o terminal pertence a um
@@ -318,6 +329,16 @@ mod tests {
         }
         // Ordem de abertura, que aqui é o contrário da alfabética.
         assert_eq!(list(socket).unwrap(), ids.clone().map(|(id, _)| id));
+
+        let folder = fs::canonicalize(&server.dir).unwrap().join("com espaço");
+        fs::create_dir(&folder).unwrap();
+        let (id, _) = &ids[0];
+        let line = format!("cd '{}'", folder.display());
+        tmux(socket, &["send-keys", "-t", id, &line, "Enter"]).unwrap();
+        wait_until("pasta atual", || {
+            current_dir(socket, id).as_ref() == Some(&folder)
+        });
+        assert_eq!(current_dir(socket, "inexistente"), None);
 
         let script = server.dir.join("surdo.sh");
         let ignore_signals =
