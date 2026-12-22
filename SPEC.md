@@ -100,6 +100,9 @@ O salvamento sem janela só copia o estado do tmux para o disco. Se ele parar, o
 | Fechar terminal | Ctrl+Shift+W |
 | Próximo e anterior | Ctrl+Tab e Ctrl+Shift+Tab |
 | Copiar e colar | Ctrl+Shift+C e Ctrl+Shift+V |
+| Skills e plugins do Claude | Ctrl+Shift+K |
+
+No painel de skills e plugins, F5 atualiza, Enter mostra a descrição inteira do item e Esc fecha.
 
 ### Estado do shell
 Uma integração carregada só nos terminais do programa informa início, fim, duração e código de saída de cada comando. Há suporte a zsh e bash. Em outros shells, o terminal funciona sem indicador de estado.
@@ -123,8 +126,13 @@ Hooks e statusline são passados por `claude --settings`, sem editar o `settings
 
 ### Contexto, skills e plugins
 - **Contexto:** `context_window.used_percentage`, da statusline. Pode vir nulo no início e após compactar.
-- **Plugins:** `claude plugin list --json`.
-- **Skills:** pastas pessoal, de projeto (da pasta atual até a raiz do repositório), de plugins e da conta (`~/.claude/skills/synced`). As skills embutidas não têm arquivo e não são listadas.
+- **Plugins:** `claude plugin list --json`, executado na pasta do terminal, porque os plugins ativos dependem do projeto. O executável é procurado no `PATH` e em `~/.local/bin`, que não está no `PATH` de programas abertos pelo menu. Depois de 15 segundos sem resposta, a consulta é cancelada. Uma falha é explicada no painel e só afeta os plugins e as skills deles.
+- **Skills:** pastas pessoal (`~/.claude/skills`), de projeto, de plugins e da conta (`~/.claude/skills/synced`). `CLAUDE_CONFIG_DIR` substitui `~/.claude`. As skills embutidas não têm arquivo e não são listadas.
+- **Skills de projeto:** `.claude/skills` da pasta do terminal até a raiz do repositório. Fora de um repositório, a busca sobe até a pasta pessoal, sem incluí-la, ou até a raiz do sistema. O Claude 2.1.356 faz o mesmo.
+- **Skills de plugins:** pasta `skills` do plugin e as do campo `skills` do manifesto. As de plugins inativos aparecem com essa indicação.
+- **Arquivos inválidos:** um `SKILL.md` ilegível, sem cabeçalho ou com cabeçalho malformado aparece no fim da lista como ignorado, com o motivo. Só os primeiros 64 KiB são lidos.
+
+O conteúdo desses arquivos é exibido como texto puro, sem marcação.
 
 ## Resultados do protótipo
 

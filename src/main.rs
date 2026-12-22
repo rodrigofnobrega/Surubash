@@ -1,4 +1,6 @@
 mod session;
+mod skills;
+mod skills_panel;
 mod state;
 mod window;
 
