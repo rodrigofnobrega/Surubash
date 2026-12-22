@@ -8,6 +8,8 @@ use std::process::Command;
 use std::time::Duration;
 use std::{env, thread};
 
+use crate::status::{self, Status};
+
 pub const SOCKET: &str = "surubash";
 const SAVE_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -24,21 +26,24 @@ pub fn home() -> PathBuf {
 }
 
 pub fn install_assets(dir: &Path) -> io::Result<()> {
-    for sub in ["zsh", "history"] {
+    for sub in ["shell", "history", status::DIR] {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir.join(sub))?;
     }
-    write_private(
-        &dir.join("tmux.conf"),
-        include_bytes!("../assets/tmux.conf"),
-    )?;
-    write_private(
-        &dir.join("zsh/.zshenv"),
-        include_bytes!("../assets/zsh/.zshenv"),
-    )?;
-    private_file().append(true).open(dir.join("events.tsv"))?;
+    let assets: [(&str, &[u8]); 4] = [
+        ("tmux.conf", include_bytes!("../assets/tmux.conf")),
+        ("shell/.zshenv", include_bytes!("../assets/shell/.zshenv")),
+        ("shell/bashrc", include_bytes!("../assets/shell/bashrc")),
+        (
+            "shell/integration.sh",
+            include_bytes!("../assets/shell/integration.sh"),
+        ),
+    ];
+    for (name, content) in assets {
+        write_private(&dir.join(name), content)?;
+    }
     Ok(())
 }
 
@@ -64,6 +69,7 @@ pub fn list(socket: &str) -> io::Result<Vec<String>> {
 /// servidor do processo da janela, que o KDE encerra junto com o aplicativo.
 pub fn attach_command(socket: &str, dir: &Path, id: &str) -> io::Result<Vec<String>> {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let integration = integration(dir, id, &shell)?;
     let dir = dir.display();
     let mut argv = scope_command(&[]);
     argv.extend(["env", "-u", "TMUX", "-u", "VTE_VERSION"].map(String::from));
@@ -72,22 +78,45 @@ pub fn attach_command(socket: &str, dir: &Path, id: &str) -> io::Result<Vec<Stri
     argv.push(format!("{dir}/tmux.conf"));
     argv.extend(["new-session", "-A", "-s", id].map(String::from));
 
-    let mut vars = vec![
-        format!("SURUBASH_TERMINAL={id}"),
-        format!("SURUBASH_EVENTS={dir}/events.tsv"),
-    ];
-    if shell.ends_with("/zsh") {
-        vars.push(format!("ZDOTDIR={dir}/zsh"));
-        vars.push(format!(
-            "SURUBASH_ZDOTDIR={}",
-            env::var("ZDOTDIR").unwrap_or_default()
-        ));
-    }
-    for var in vars {
+    argv.extend(["-e".into(), format!("SURUBASH_TERMINAL={id}")]);
+    for var in integration.vars {
         argv.extend(["-e".into(), var]);
     }
     argv.extend(shell_command(id, &shell));
+    argv.extend(integration.args);
     Ok(argv)
+}
+
+#[derive(Default)]
+struct Integration {
+    vars: Vec<String>,
+    args: Vec<String>,
+}
+
+/// O que faz o shell carregar `assets/shell`. Outros shells abrem sem nada disso.
+fn integration(dir: &Path, id: &str, shell: &str) -> io::Result<Integration> {
+    let mut integration = Integration::default();
+    let files = dir.join("shell");
+    match shell.rsplit('/').next() {
+        Some("zsh") => integration.vars.extend([
+            format!("ZDOTDIR={}", files.display()),
+            format!(
+                "SURUBASH_ZDOTDIR={}",
+                env::var("ZDOTDIR").unwrap_or_default()
+            ),
+        ]),
+        Some("bash") => integration.args.extend([
+            "--rcfile".into(),
+            files.join("bashrc").display().to_string(),
+        ]),
+        _ => return Ok(integration),
+    }
+    // Criado aqui, e não pelo shell, para ter a permissão certa com qualquer `umask`.
+    let status = status::path(dir, id);
+    private_file().append(true).open(&status)?;
+    let var = format!("{}={}", status::VARIABLE, status.display());
+    integration.vars.push(var);
+    Ok(integration)
 }
 
 /// O escopo próprio de cada terminal reúne todos os processos dele, inclusive os
@@ -124,11 +153,14 @@ pub fn current_dir(socket: &str, id: &str) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_vec(path))).filter(|path| path.is_dir())
 }
 
-/// Diz se há um comando em primeiro plano: nesse caso, o terminal pertence a um
-/// grupo de processos que não é o do shell.
-// ponytail: não vê laços só com comandos internos do shell nem tarefas em segundo
-// plano; os hooks de shell da #6 cobrem os primeiros.
-pub fn is_busy(socket: &str, id: &str) -> io::Result<bool> {
+/// Diz se há um comando em execução. A integração do shell percebe laços só com
+/// comandos internos. O `/proc` atende os shells sem ela: com um comando em primeiro
+/// plano, o terminal pertence a um grupo de processos que não é o do shell.
+// ponytail: não vê tarefas em segundo plano; o escopo do terminal as listaria.
+pub fn is_busy(socket: &str, dir: &Path, id: &str) -> io::Result<bool> {
+    if Status::read(dir, id).is_some_and(|status| status.running.is_some()) {
+        return Ok(true);
+    }
     let target = format!("={id}:");
     let Some(pid) = tmux(socket, &["display", "-p", "-t", &target, "#{pane_pid}"])? else {
         return Ok(false);
@@ -163,8 +195,9 @@ pub fn close(socket: &str, id: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Apaga o histórico de um terminal que não volta mais.
+/// Apaga o histórico e o estado de um terminal que não volta mais.
 pub fn forget(dir: &Path, id: &str) {
+    let _ = fs::remove_file(status::path(dir, id));
     let _ = fs::remove_file(dir.join("history").join(id));
 }
 
@@ -259,13 +292,14 @@ mod tests {
         };
         let dir = &server.dir;
         install_assets(dir).unwrap();
-        let events = dir.join("events.tsv");
+        let status_file = status::path(dir, "a");
+        private_file().append(true).open(&status_file).unwrap();
         let status = Command::new("tmux")
             .args(["-L", &server.socket, "-f"])
             .arg(dir.join("tmux.conf"))
             .args(["new-session", "-d", "-s", "a", "-e", "SURUBASH_TERMINAL=a"])
-            .args(["-e", &format!("SURUBASH_EVENTS={}", events.display())])
-            .args(["-e", &format!("ZDOTDIR={}/zsh", dir.display())])
+            .args(["-e", &format!("SURUBASH_STATUS={}", status_file.display())])
+            .args(["-e", &format!("ZDOTDIR={}/shell", dir.display())])
             // Pasta vazia no lugar da configuração pessoal de quem roda o teste.
             .args(["-e", &format!("SURUBASH_ZDOTDIR={}", dir.display())])
             .args(["env", "zsh"])
@@ -278,13 +312,14 @@ mod tests {
 
         let keys = ["send-keys", "-t", "a", "echo marca; (exit 3)", "Enter"];
         tmux(&server.socket, &keys).unwrap().unwrap();
-        let line = wait_for(&events, "\ta\tend\t3\t");
-        assert!(line.contains("\ta\tstart\n"));
+        let line = wait_for(&status_file, "\x1f3\x1fecho marca; (exit 3)\n");
+        let start = line.split('\x1f').nth(3).unwrap();
+        assert!(start.parse::<f64>().unwrap() > 0.0);
 
         assert!(save_histories(dir, &server.socket).unwrap());
         let history = dir.join("history/a");
         assert!(fs::read_to_string(&history).unwrap().contains("\nmarca"));
-        for file in [&history, &events] {
+        for file in [&history, &status_file] {
             let mode = fs::metadata(file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
@@ -351,17 +386,324 @@ mod tests {
             let file = children.display();
             // O primeiro sai da árvore e da sessão do shell; o segundo fica na frente.
             let line = format!("(setsid sh {script} {file} &); sh {script} {file}");
-            assert!(!is_busy(socket, id).unwrap(), "{shell} parado");
+            assert!(!is_busy(socket, &server.dir, id).unwrap(), "{shell} parado");
             tmux(socket, &["send-keys", "-t", id, &line, "Enter"]).unwrap();
             let pids = || fs::read_to_string(&children).unwrap_or_default();
             wait_until("processos iniciados", || pids().lines().count() == 2);
-            assert!(is_busy(socket, id).unwrap(), "{shell} com comando");
+            assert!(
+                is_busy(socket, &server.dir, id).unwrap(),
+                "{shell} com comando"
+            );
 
             close(socket, id).unwrap();
             let alive = |pid: &str| Path::new("/proc").join(pid).exists();
             wait_until("processos encerrados", || !pids().lines().any(alive));
         }
         assert!(list(socket).unwrap().is_empty());
+    }
+
+    /// Terminal com a integração do shell e uma pasta pessoal própria.
+    struct Integrated {
+        server: Server,
+        id: String,
+    }
+
+    impl Integrated {
+        /// `files` são os arquivos de configuração da pasta pessoal.
+        fn open(name: &str, shell: &[&str], files: &[(&str, &str)]) -> Self {
+            let id = format!("test-{}-{name}", std::process::id());
+            let server = Server {
+                dir: env::temp_dir().join(format!("surubash-{id}")),
+                socket: format!("surubash-{id}"),
+            };
+            let dir = &server.dir;
+            install_assets(dir).unwrap();
+            for (name, content) in files {
+                let path = dir.join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, content).unwrap();
+            }
+            let integration = integration(dir, &id, shell[0]).unwrap();
+            let mut command = Command::new("tmux");
+            command
+                .args(["-L", &server.socket, "-f", "/dev/null"])
+                .args(["new-session", "-d", "-x", "150", "-s", &id])
+                .args(["-e", &format!("HOME={}", dir.display())]);
+            for var in &integration.vars {
+                // Quem roda o teste pode ter um ZDOTDIR.
+                let is_personal = var.starts_with("SURUBASH_ZDOTDIR=");
+                let var = if is_personal {
+                    "SURUBASH_ZDOTDIR="
+                } else {
+                    var
+                };
+                command.args(["-e", var]);
+            }
+            let status = command
+                .args(shell_command(&id, shell[0]))
+                .args(&integration.args)
+                .args(&shell[1..])
+                .env_remove("TMUX")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            Self { server, id }
+        }
+
+        fn status(&self) -> Option<Status> {
+            Status::read(&self.server.dir, &self.id)
+        }
+
+        fn wait_idle(&self) {
+            wait_until("shell parado", || {
+                self.status().is_some_and(|status| status.running.is_none())
+            });
+        }
+
+        fn wait_running(&self, command: &str) {
+            wait_until(command, || {
+                let running = self.status().and_then(|status| status.running);
+                running.is_some_and(|running| running.command == command)
+            });
+        }
+
+        fn wait_unknown(&self) {
+            wait_until("estado desconhecido", || self.status().is_none());
+        }
+
+        fn keys(&self, keys: &[&str]) {
+            let args = [&["send-keys", "-t", &self.id], keys].concat();
+            tmux(&self.server.socket, &args).unwrap().unwrap();
+        }
+
+        /// Executa `command` e devolve o código e o texto registrados.
+        fn run(&self, command: &str) -> (i32, String) {
+            let last = || self.status().map(|status| status.last);
+            let before = last();
+            self.keys(&["-l", command]);
+            self.keys(&["Enter"]);
+            wait_until(command, || last().is_some_and(|last| Some(last) != before));
+            self.wait_idle();
+            let last = self.status().unwrap().last.unwrap();
+            (last.code, last.command)
+        }
+
+        fn screen(&self) -> String {
+            let args = ["capture-pane", "-pJ", "-S", "-", "-t", &self.id];
+            let screen = tmux(&self.server.socket, &args)
+                .unwrap()
+                .unwrap_or_default();
+            let screen = String::from_utf8_lossy(&screen);
+            // O zsh completa com espaços a linha anterior ao prompt.
+            screen
+                .lines()
+                .map(|line| line.trim_end().to_owned() + "\n")
+                .collect()
+        }
+
+        fn wait_screen(&self, text: &str) {
+            let limit = Instant::now() + Duration::from_secs(10);
+            while !self.screen().contains(text) {
+                assert!(
+                    Instant::now() < limit,
+                    "sem {text:?} em {:?}",
+                    self.screen()
+                );
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        fn is_busy(&self) -> bool {
+            is_busy(&self.server.socket, &self.server.dir, &self.id).unwrap()
+        }
+
+        fn file(&self, name: &str) -> String {
+            self.server.dir.join(name).display().to_string()
+        }
+    }
+
+    const ZSH_FILES: &[(&str, &str)] = &[(".zshrc", "PROMPT='<%?> '")];
+    const BASH_FILES: &[(&str, &str)] = &[(".bashrc", "PS1='<$?> '")];
+
+    fn acompanha_os_comandos(shell: &str, files: &[(&str, &str)]) {
+        let terminal = Integrated::open(&format!("{shell}-comandos"), &[shell], files);
+        terminal.wait_idle();
+        assert_eq!(terminal.status(), Some(Status::default()));
+        assert!(!terminal.is_busy());
+
+        assert_eq!(terminal.run("(exit 3)"), (3, "(exit 3)".into()));
+        terminal.wait_screen("<3>");
+        let before = terminal.status();
+
+        // Nada disto é um comando.
+        terminal.keys(&["Enter", "Space", "Enter"]);
+        terminal.keys(&["abc", "C-c"]);
+        terminal.keys(&["if )", "Enter"]);
+        // "parse error" no zsh e "syntax error" no bash.
+        wait_until("erro de sintaxe", || {
+            terminal.screen().contains(" error near")
+        });
+        assert_eq!(terminal.status(), before);
+        assert!(!terminal.is_busy());
+
+        // Laços só com comandos internos, no shell e em um subshell.
+        let file = terminal.file("fim");
+        for command in [
+            "while [ ! -e F ]; do :; done",
+            "(until [ -e F ]; do :; done)",
+        ] {
+            let command = command.replace('F', &file);
+            terminal.keys(&["-l", &command]);
+            terminal.keys(&["Enter"]);
+            terminal.wait_running(&command);
+            assert!(terminal.is_busy());
+            // O último resultado continua disponível.
+            assert!(terminal.status().unwrap().last.is_some());
+            fs::write(&file, "").unwrap();
+            terminal.wait_idle();
+            let last = terminal.status().unwrap().last.unwrap();
+            assert_eq!((last.code, last.command), (0, command));
+            assert!(last.end >= last.start && last.end <= status::now());
+            fs::remove_file(&file).unwrap();
+        }
+
+        terminal.keys(&["sleep 60", "Enter"]);
+        terminal.wait_running("sleep 60");
+        terminal.keys(&["C-c"]);
+        terminal.wait_idle();
+        assert_eq!(terminal.status().unwrap().last.unwrap().code, 130);
+
+        terminal.keys(&["sleep 60", "Enter"]);
+        terminal.wait_running("sleep 60");
+        terminal.keys(&["C-z"]);
+        terminal.wait_idle();
+        assert_eq!(terminal.status().unwrap().last.unwrap().code, 148);
+        terminal.run("kill -9 %1");
+
+        // Um shell que lê os comandos da entrada não está parado no prompt.
+        let command = format!("echo 'until [ -e {file} ]; do :; done' | {shell}");
+        terminal.keys(&["-l", &command]);
+        terminal.keys(&["Enter"]);
+        terminal.wait_running(&command);
+        fs::write(&file, "").unwrap();
+        terminal.wait_idle();
+
+        terminal.keys(&["bash", "Enter"]);
+        terminal.wait_unknown();
+        terminal.keys(&["exit 4", "Enter"]);
+        terminal.wait_idle();
+        assert_eq!(terminal.status().unwrap().last.unwrap().code, 4);
+
+        terminal.keys(&["-l", &format!("exec {shell}")]);
+        terminal.keys(&["Enter"]);
+        terminal.wait_unknown();
+        assert!(!terminal.is_busy());
+        forget(&terminal.server.dir, &terminal.id);
+        terminal.keys(&["-l", "echo de pe"]);
+        terminal.keys(&["Enter"]);
+        terminal.wait_screen("\nde pe");
+        assert!(!status::path(&terminal.server.dir, &terminal.id).exists());
+    }
+
+    #[test]
+    fn acompanha_os_comandos_do_zsh() {
+        acompanha_os_comandos("zsh", ZSH_FILES);
+    }
+
+    #[test]
+    fn acompanha_os_comandos_do_bash() {
+        acompanha_os_comandos("bash", BASH_FILES);
+    }
+
+    #[test]
+    fn shell_morto_no_meio_do_comando_nao_fica_processando() {
+        for (shell, files) in [("zsh", ZSH_FILES), ("bash", BASH_FILES)] {
+            let terminal = Integrated::open(&format!("{shell}-morto"), &[shell], files);
+            terminal.wait_idle();
+            terminal.keys(&["while :; do :; done", "Enter"]);
+            terminal.wait_running("while :; do :; done");
+            let format = ["display", "-p", "-t", &terminal.id, "#{pane_pid}"];
+            let pid = tmux(&terminal.server.socket, &format).unwrap().unwrap();
+            let pid = String::from_utf8(pid).unwrap();
+            let status = Command::new("kill").args(["-9", pid.trim()]).status();
+            assert!(status.unwrap().success());
+            terminal.wait_unknown();
+        }
+    }
+
+    #[test]
+    fn preserva_a_configuracao_do_bash() {
+        let bashrc = r#"
+            source ~/extra
+            alias local='echo alias' read='echo alias' printf='echo alias'
+            set -o noclobber -o nounset
+            HISTCONTROL=ignoreboth
+            PS1='<$?> '
+            PS0='[ps0]'
+            trap 'debug+=("$BASH_COMMAND")' DEBUG
+            PROMPT_COMMAND=('echo "lista:$?"' 'debug=()')
+        "#;
+        let extra = "carregado=sim";
+        let files = [(".bashrc", bashrc), ("extra", extra)];
+        let terminal = Integrated::open("bash-config", &["bash"], &files);
+
+        // O segundo item zera `debug`. A integração vem depois e não pode aparecer.
+        assert_eq!(terminal.run("echo ${#debug[@]}$carregado").0, 0);
+        terminal.wait_screen("[ps0]1sim");
+        terminal.run("(exit 5)");
+        terminal.wait_screen("lista:5\n<5>");
+        assert_eq!(terminal.run("echo repetido").1, "echo repetido");
+        // Descartado do histórico: o texto não pode ser o do comando anterior.
+        assert_eq!(terminal.run(" echo escondido").1, "");
+        assert_eq!(terminal.run("echo visivel").1, "echo visivel");
+        // No Arch, o arquivo do sistema marca que foi lido.
+        let system = fs::read_to_string("/etc/bash.bashrc").unwrap_or_default();
+        if system.contains("BASHRCSOURCED=\"Y\"") {
+            terminal.run("echo sistema:$BASHRCSOURCED");
+            terminal.wait_screen("]sistema:Y");
+        }
+
+        // Redefinições como as de um `source ~/.bashrc`.
+        assert_eq!(terminal.run("PROMPT_COMMAND='echo texto'").0, 0);
+        assert_eq!(terminal.run("(exit 6)").0, 6);
+        terminal.keys(&["-l", "PROMPT_COMMAND=('echo outra')"]);
+        terminal.keys(&["Enter"]);
+        terminal.wait_screen("]outra\n<0>");
+        assert_eq!(terminal.run("(exit 7)").0, 7);
+        terminal.keys(&["PS0=", "Enter"]);
+        terminal.wait_unknown();
+    }
+
+    #[test]
+    fn preserva_a_configuracao_do_zsh() {
+        let zshrc = r#"
+            alias local='echo alias' read='echo alias' printf='echo alias'
+            setopt no_clobber no_unset ksh_arrays sh_word_split
+            HISTFILE=${ZDOTDIR:-$HOME}/historico HISTSIZE=10 SAVEHIST=10
+            setopt inc_append_history
+            ordem+=:zshrc
+            PROMPT='<%?> '
+            ultimo() { echo "ultimo:$?" }
+            precmd_functions=(ultimo)
+        "#;
+        let files = [
+            (".zshenv", "export ZDOTDIR=~/zsh; ordem=zshenv"),
+            ("zsh/.zprofile", "ordem+=:zprofile"),
+            ("zsh/.zshrc", zshrc),
+            ("zsh/.zlogin", "ordem+=:zlogin"),
+        ];
+        let terminal = Integrated::open("zsh-config", &["zsh", "-l"], &files);
+        terminal.run("echo $ordem:${SURUBASH_ZDOTDIR-nada}");
+        terminal.wait_screen("\nzshenv:zprofile:zshrc:zlogin:nada");
+        assert_eq!(terminal.run("(exit 5)"), (5, "(exit 5)".into()));
+        terminal.wait_screen("ultimo:5\n<5>");
+        // Como um `source ~/.zshrc`. O comando seguinte recupera a integração.
+        terminal.keys(&["precmd_functions=(ultimo)", "Enter"]);
+        terminal.wait_running("precmd_functions=(ultimo)");
+        assert_eq!(terminal.run("(exit 7)"), (7, "(exit 7)".into()));
+        let history = fs::read_to_string(terminal.file("zsh/historico")).unwrap();
+        assert!(history.contains("(exit 5)"));
+        assert!(!terminal.server.dir.join("shell/historico").exists());
     }
 
     #[test]

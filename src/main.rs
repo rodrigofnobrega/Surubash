@@ -2,6 +2,7 @@ mod session;
 mod skills;
 mod skills_panel;
 mod state;
+mod status;
 mod window;
 
 use std::ffi::OsStr;

@@ -380,7 +380,7 @@ impl Window {
 
     fn request_close(self: &Rc<Self>, terminal: &Terminal) {
         // Sem conseguir verificar, é mais seguro perguntar do que encerrar um comando.
-        if !session::is_busy(session::SOCKET, &terminal.id).unwrap_or(true) {
+        if !session::is_busy(session::SOCKET, &session::data_dir(), &terminal.id).unwrap_or(true) {
             self.close(terminal);
             return;
         }
