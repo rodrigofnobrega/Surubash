@@ -1,4 +1,5 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
@@ -6,17 +7,27 @@ use gtk4::{accessible, gdk, gio, glib, pango};
 use vte4::prelude::*;
 
 use crate::session;
+use crate::state::{SavedTerminal, State, default_name};
 
 const EMPTY_PAGE: &str = "vazio";
 
-/// O `id` identifica a sessão no tmux e nos arquivos. O nome é texto livre e
-/// existe só no rótulo.
+/// O `id` identifica a sessão no tmux e nos arquivos. O nome é texto livre: vive
+/// no rótulo e é copiado para o disco por `Window::save`.
 #[derive(Clone)]
 struct Terminal {
     id: String,
     row: gtk4::ListBoxRow,
     label: gtk4::Label,
     view: vte4::Terminal,
+}
+
+impl Terminal {
+    fn saved(&self) -> SavedTerminal {
+        SavedTerminal {
+            id: self.id.clone(),
+            name: self.label.text().into(),
+        }
+    }
 }
 
 struct Window {
@@ -30,7 +41,8 @@ struct Window {
     renaming: gtk4::Popover,
     /// Na ordem da barra lateral.
     terminals: RefCell<Vec<Terminal>>,
-    created: Cell<u32>,
+    /// Ver `State::lost`.
+    lost: RefCell<Vec<SavedTerminal>>,
 }
 
 pub fn open(app: &gtk4::Application) {
@@ -44,16 +56,25 @@ pub fn open(app: &gtk4::Application) {
     ui.connect_actions(app);
     ui.connect_list();
 
-    // Sem isto, um terminal deixado por uma execução anterior ficaria vivo e invisível.
+    let dir = session::data_dir();
+    let (mut state, unreadable) = State::load(&dir);
     let live = session::list(session::SOCKET).unwrap_or_default();
-    for id in &live {
-        ui.add(id);
+    for ended in state.reconcile(&live) {
+        session::forget(&dir, &ended.id);
+    }
+    ui.lost.replace(state.lost);
+    for terminal in &state.terminals {
+        ui.add(&terminal.id, &terminal.name);
     }
     if live.is_empty() {
-        ui.add(&glib::uuid_string_random());
+        ui.add_new();
     }
+    ui.save();
     ui.window.present();
     ui.show(0);
+    if let Some(copy) = unreadable {
+        ui.warn_unreadable(&copy);
+    }
 }
 
 impl Window {
@@ -134,7 +155,7 @@ impl Window {
             menu,
             renaming,
             terminals: RefCell::default(),
-            created: Cell::default(),
+            lost: RefCell::default(),
         }
     }
 
@@ -143,7 +164,8 @@ impl Window {
         type Action = fn(&Rc<Window>);
         let actions: [(&str, &str, Action); 5] = [
             ("new", "<Control><Shift>t", |ui| {
-                ui.add(&glib::uuid_string_random());
+                ui.add_new();
+                ui.save();
                 ui.show(ui.terminals.borrow().len() - 1);
             }),
             ("rename", "<Control><Shift>r", |ui| {
@@ -206,10 +228,14 @@ impl Window {
         }
     }
 
-    fn add(self: &Rc<Self>, id: &str) {
-        self.created.set(self.created.get() + 1);
+    fn add_new(self: &Rc<Self>) {
+        let name = default_name(self.terminals.borrow().iter().map(|item| item.label.text()));
+        self.add(&glib::uuid_string_random(), &name);
+    }
+
+    fn add(self: &Rc<Self>, id: &str, name: &str) {
         let label = gtk4::Label::builder()
-            .label(format!("Terminal {}", self.created.get()))
+            .label(name)
             .xalign(0.0)
             .hexpand(true)
             .single_line_mode(true)
@@ -241,6 +267,8 @@ impl Window {
             // caiu, o histórico ainda serve para restaurar o terminal.
             if status == 0 {
                 session::forget(&session::data_dir(), &id);
+            } else if let Some(terminal) = ui.find(&id) {
+                ui.lost.borrow_mut().push(terminal.saved());
             }
             ui.remove(&id);
         });
@@ -248,6 +276,34 @@ impl Window {
         self.pages.add_named(&terminal.view, Some(&terminal.id));
         self.terminals.borrow_mut().push(terminal.clone());
         self.list.append(&terminal.row);
+    }
+
+    fn save(&self) {
+        let state = State {
+            terminals: self
+                .terminals
+                .borrow()
+                .iter()
+                .map(Terminal::saved)
+                .collect(),
+            lost: self.lost.borrow().clone(),
+        };
+        if let Err(error) = state.save(&session::data_dir()) {
+            eprintln!("Não foi possível salvar a organização dos terminais: {error}");
+        }
+    }
+
+    fn warn_unreadable(&self, copy: &Path) {
+        gtk4::AlertDialog::builder()
+            .modal(true)
+            .message("Não foi possível ler os nomes e a ordem dos terminais")
+            .detail(format!(
+                "Os terminais abertos continuam aqui, com nomes padrão. O arquivo ilegível foi guardado em {}.",
+                copy.display()
+            ))
+            .buttons(["Fechar"])
+            .build()
+            .show(Some(&self.window));
     }
 
     fn find(&self, id: &str) -> Option<Terminal> {
@@ -277,22 +333,24 @@ impl Window {
         self.show((row.index() as isize + offset).rem_euclid(count) as usize);
     }
 
-    fn rename(&self, terminal: &Terminal) {
+    fn rename(self: &Rc<Self>, terminal: &Terminal) {
         let entry = gtk4::Entry::builder()
             .text(terminal.label.text())
             .width_chars(25)
             .truncate_multiline(true)
             .build();
         entry.update_property(&[accessible::Property::Label("Nome do terminal")]);
-        let (label, popover) = (terminal.label.clone(), self.renaming.downgrade());
+        let (ui, label) = (Rc::downgrade(self), terminal.label.clone());
         entry.connect_activate(move |entry| {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
             let name = entry.text();
             if !name.trim().is_empty() {
                 label.set_text(name.trim());
+                ui.save();
             }
-            if let Some(popover) = popover.upgrade() {
-                popover.popdown();
-            }
+            ui.renaming.popdown();
         });
         self.renaming.set_child(Some(&entry));
         if let Some(row) = terminal.row.compute_bounds(&self.sidebar) {
@@ -351,6 +409,7 @@ impl Window {
         let terminal = self.terminals.borrow_mut().remove(index);
         self.list.remove(&terminal.row);
         self.pages.remove(&terminal.view);
+        self.save();
         if was_selected {
             self.renaming.popdown();
             let last = self.terminals.borrow().len().saturating_sub(1);

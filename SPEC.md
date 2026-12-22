@@ -71,6 +71,18 @@ Cada terminal da interface se conecta a uma sessão do tmux. O tmux usa configur
 
 Cada terminal tem um identificador interno (UUID), que é o nome da sessão no tmux e do arquivo de histórico. O nome exibido é texto livre e nunca é usado como alvo do tmux nem como nome de arquivo.
 
+O nome e a ordem dos terminais ficam em `state.json`, gravado pela janela a cada mudança. Só ela grava esse arquivo, e o tmux não guarda nomes. Campos novos precisam de valor padrão, para que arquivos antigos continuem legíveis. Ao abrir, o programa compara o arquivo com as sessões do tmux:
+
+| Situação | Resultado |
+|---|---|
+| Sessão viva com registro | Aparece com o nome e na ordem salvos |
+| Sessão viva sem registro | Aparece no fim, com nome padrão |
+| Registro sem sessão, com o servidor tmux ativo | O shell terminou: registro e histórico são apagados |
+| Nenhuma sessão viva | O servidor não existe mais: os registros vão para `lost`, e o histórico é mantido |
+| Arquivo ilegível | É renomeado para `state.json.ilegivel-<data>`, com aviso, e as sessões vivas aparecem com nomes padrão |
+
+A lista `lost` guarda, para a restauração da #5, os terminais que sumiram com o servidor. Eles não aparecem na barra lateral e continuam guardados mesmo que outro servidor seja iniciado depois. O servidor tmux também sai quando a última sessão termina. Por isso, se todos os shells terminarem com o programa fechado, os registros também vão para `lost`.
+
 O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos o histórico salvo é apagado.
 
 A confirmação ao fechar aparece quando há um comando em primeiro plano, segundo o `/proc`. Laços só com comandos internos do shell e tarefas em segundo plano não são percebidos.
