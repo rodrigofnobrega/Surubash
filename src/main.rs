@@ -1,3 +1,4 @@
+mod indicator;
 mod session;
 mod skills;
 mod skills_panel;
