@@ -62,8 +62,9 @@ export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
   const socketFile = path.join(env.XDG_RUNTIME_DIR, `broadway${DISPLAY + 1}.socket`);
   const log = openSync(path.join(dir, "log"), "a");
   const groups = [];
-  const run = (command, args) => {
-    const child = spawn(command, args, { env, detached: true, stdio: ["ignore", log, log] });
+  const run = (command, args, extra = {}) => {
+    const options = { env: { ...env, ...extra }, detached: true, stdio: ["ignore", log, log] };
+    const child = spawn(command, args, options);
     child.on("error", (error) => console.error(`${command}: ${error.message}`));
     groups.push(child);
     return child;
@@ -137,6 +138,16 @@ export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
     },
     async waitExit() {
       await until("programa encerrado", () => program.exitCode !== null);
+    },
+    pid: () => Number(execFileSync("pgrep", ["-x", "-g", String(program.pid), "surubash"])),
+    /** Executa o programa de novo no barramento da janela aberta e devolve o código de saída. */
+    async openAgain() {
+      const environ = readFileSync(`/proc/${app.pid()}/environ`, "utf8").split("\0");
+      const bus = environ.find((item) => item.startsWith("DBUS_SESSION_BUS_ADDRESS="));
+      const [name, ...address] = bus.split("=");
+      const second = run(BINARY, [], { [name]: address.join("=") });
+      await until("segunda execução encerrada", () => second.exitCode !== null);
+      return second.exitCode;
     },
     /** Sessão que recebe o que é digitado, ou seja, a do terminal com foco. */
     async typeAndFind(text) {
