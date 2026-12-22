@@ -1,0 +1,143 @@
+# Surubash: especificação
+
+Aplicativo gráfico em Rust, para Linux, que abre, organiza e acompanha vários terminais, com suporte específico a agentes Claude.
+
+## Objetivos
+
+- Reunir os terminais em uma janela, organizados em grupos.
+- Mostrar o que está processando, há quanto tempo, e avisar quando termina.
+- Mostrar o estado e o contexto de cada agente Claude.
+- Não perder terminais ao fechar o programa.
+
+## Requisitos funcionais
+
+### Terminais
+- **RF01** Abrir, renomear e fechar terminais.
+- **RF02** Um terminal pode existir sem grupo.
+- **RF03** Fechar um terminal que está processando pede confirmação.
+- **RF04** Quando o shell termina (`exit`), o terminal sai da lista.
+
+### Grupos
+- **RF05** Criar, renomear e apagar grupos. Há um só nível: não existem grupos dentro de grupos.
+- **RF06** Abrir um terminal novo dentro de um grupo.
+- **RF07** Mover um terminal para outro grupo ou tirá-lo do grupo, sem interromper o que roda nele.
+- **RF08** Apagar um grupo encerra todos os terminais dele. A confirmação mostra quantos são e quantos estão processando.
+
+### Estado e avisos
+- **RF09** Cada terminal mostra se está processando ou parado.
+- **RF10** Enquanto processa, mostra há quanto tempo.
+- **RF11** Ao terminar uma tarefa de 10 segundos ou mais, envia notificação do sistema e destaca o terminal na barra lateral. O terminal em foco não gera aviso.
+- **RF12** O destaque some quando o terminal é aberto.
+
+### Agentes Claude
+- **RF13** Mostrar se o agente está processando, parado ou esperando o usuário, com tempo contado por turno.
+- **RF14** Avisar quando o agente espera uma resposta ou permissão, seja qual for a duração do turno. O terminal em foco não gera aviso.
+- **RF15** Mostrar o contexto do agente: percentual da janela usada, modelo, pasta e nome da sessão.
+- **RF16** Listar as skills instaladas, com escopo.
+- **RF17** Listar os plugins instalados, com escopo, versão e se estão ativos.
+
+### Persistência
+- **RF18** Fechar o programa não encerra os terminais nem os processos deles.
+- **RF19** Ao reabrir, os terminais vivos voltam com a tela e o histórico.
+- **RF20** Depois de desligar o computador, voltam grupos, nomes, pasta atual, histórico da tela e a conversa do Claude. Isso inclui o que aconteceu com o programa fechado.
+- **RF21** Uma tarefa que termina com o programa fechado aparece destacada ao reabrir. Não há notificação nesse momento.
+
+## Requisitos não funcionais
+
+- **RNF01** Funciona no Linux em Wayland. O ambiente de referência é KDE Plasma no Arch.
+- **RNF02** Metas de desempenho, na versão de release:
+  - Terminal pronto para uso em até 300 ms após abrir o programa.
+  - Até 300 MiB de memória (PSS) com 10 terminais e histórico cheio, sem contar o que roda neles além do shell.
+  - Pelo menos 50 quadros por segundo e nenhuma pausa acima de 100 ms com 20 mil linhas por segundo de saída.
+- **RNF03** O histórico salvo pode conter segredos. Os arquivos são legíveis apenas pelo usuário (`0600`).
+- **RNF04** O programa não altera a configuração do Claude nem a do shell do usuário.
+- **RNF05** As ações principais são acessíveis pelo teclado, e o estado não é indicado só por cor.
+
+## Limite da persistência
+
+Nenhum processo sobrevive ao desligamento. Encerrar a sessão do usuário também pode encerrar os terminais. A restauração ocorre sempre que há estado salvo e o servidor tmux não existe mais, seja qual for a causa. Nesse caso, o terminal é recriado com um shell novo na mesma pasta, abaixo do histórico salvo. Comandos comuns não são reexecutados, porque repeti-los pode causar dano. A conversa do Claude é retomada com `claude --resume <session-id>`.
+
+## Arquitetura
+
+| Parte | Escolha | Motivo |
+|---|---|---|
+| Interface | GTK4 + VTE (`gtk4`, `vte4`) | Componente de terminal maduro, sem escrever emulação própria |
+| Sessões | tmux em servidor privado (`-L surubash`) | Mantém os processos vivos sem um daemon próprio |
+| Estado salvo | JSON e histórico em `~/.local/share/surubash/` | Simples de inspecionar e recuperar |
+| Eventos | Gravados em disco pelos hooks; um socket Unix avisa a interface, se aberta | Nada se perde com o programa fechado |
+| Salvamento | O mesmo binário, sem janela, iniciado junto com o servidor tmux | Salva pasta e histórico também com o programa fechado |
+
+Cada terminal da interface se conecta a uma sessão do tmux. O tmux usa configuração própria, sem barra nem tecla de prefixo, e não lê a do usuário. O servidor é iniciado em um escopo próprio do systemd (`systemd-run --user --scope`), separado do processo da janela. As variáveis `TMUX` e `TMUX_PANE` são removidas do shell, para que os programas se comportem como em um terminal comum.
+
+O salvamento sem janela só copia o estado do tmux para o disco. Se ele parar, os terminais continuam vivos.
+
+**Decisão: tmux.** O protótipo atendeu à sobrevivência dos processos e às metas de desempenho, e os sinais visíveis do tmux foram resolvidos por configuração. Um daemon próprio exigiria manter emulação de terminal e histórico por conta própria, sem ganho nos casos medidos. A decisão deve ser revista se a conferência manual pendente (ver resultados) encontrar um problema sem solução por configuração.
+
+### Estado do shell
+Uma integração carregada só nos terminais do programa informa início, fim, duração e código de saída de cada comando. Há suporte a zsh e bash. Em outros shells, o terminal funciona sem indicador de estado.
+
+### Estado do Claude
+Para o shell, uma sessão do Claude aberta é um único comando longo. Por isso, enquanto ela roda, o estado vem dos hooks do Claude:
+
+| Evento | Estado |
+|---|---|
+| `UserPromptSubmit` | Processando |
+| `Stop`, `Interrupt` | Parado |
+| `PermissionRequest`, `Notification` (`agent_needs_input`, `elicitation_dialog`) | Esperando você |
+| `PostToolUse`, `PostToolBatch` | Processando, após um pedido de permissão aprovado |
+| `SessionStart`, `SessionEnd` | Associa ou desassocia a sessão do terminal |
+
+`PermissionRequest` dispara na hora em que o pedido aparece. `Notification` com `permission_prompt` só chega cerca de 6 segundos depois.
+
+Nenhum evento dispara no momento da aprovação. O primeiro é o `PostToolUse`, quando a ferramenta termina. Se a ferramenta demorar, o terminal continua como "esperando você" durante a execução. A #8 decide se isso é aceitável ou se a interface infere a resposta pela tecla digitada. Negar o pedido dispara `Interrupt`.
+
+Hooks e statusline são passados por `claude --settings`, sem editar o `settings.json`. A integração do shell define uma função `claude` que acrescenta esse parâmetro, e a retomada com `--resume` usa o mesmo caminho. Se o Claude for chamado pelo caminho completo do executável, a função não é usada e o terminal mostra só o indicador comum. Se o usuário já tiver uma statusline, a saída dela é preservada.
+
+### Contexto, skills e plugins
+- **Contexto:** `context_window.used_percentage`, da statusline. Pode vir nulo no início e após compactar.
+- **Plugins:** `claude plugin list --json`.
+- **Skills:** pastas pessoal, de projeto (da pasta atual até a raiz do repositório), de plugins e da conta (`~/.claude/skills/synced`). As skills embutidas não têm arquivo e não são listadas.
+
+## Resultados do protótipo
+
+Medido em 22/12/2026 com Rust 1.91.1, GTK 4.24.1, VTE 0.84.2, tmux 3.8, Claude Code 2.1.356 e um i5-12500H.
+
+### Versões
+`gtk4` 0.10 e `vte4` 0.9. O `vte4` 0.10 depende do `gtk4` 0.11, que exige Rust 1.92.
+
+### Comportamento
+| Verificação | Resultado |
+|---|---|
+| Matar o cgroup do programa (`SIGKILL`) com um comando rodando | A sessão e o comando continuam |
+| Gravação com o programa fechado | Histórico e fim do comando (código e duração) chegam ao disco |
+| Configuração do tmux do usuário | Ignorada |
+| Shift+Enter, cores, rolagem, seleção, copiar, colar e redimensionar | Funcionam no shell e no Claude |
+| Hooks de `claude --settings` | Somam-se aos do usuário e aos do projeto; todos rodam |
+
+O comportamento foi verificado com o backend Broadway do GTK. Falta a conferência manual no KDE: abrir pelo menu, copiar e colar entre aplicativos e digitar acentos.
+
+### Desempenho
+Medido em um KWin aninhado, sem tela física.
+
+| Medida | Com tmux | VTE sem tmux |
+|---|---|---|
+| Terminal pronto, com o servidor parado | 214 ms (pior: 401 ms) | |
+| Terminal pronto, com o servidor já ativo | 208 ms (pior: 222 ms) | |
+| Memória com 10 terminais vazios | 204 MiB | |
+| Memória com 10 terminais e 10 mil linhas em cada | 256 MiB | |
+| 20 mil linhas coloridas por segundo | 59 quadros/s, pausa de até 69 ms | 59 quadros/s, pausa de até 18 ms |
+| Despejo de 29 MB coloridos de uma vez | 1,7 s, 34 quadros/s, pausa de até 215 ms | 0,35 s, 61 quadros/s, pausa de até 30 ms |
+
+### Limitações conhecidas
+- O VTE ignora OSC 52. Programas que só copiam por essa sequência não alcançam a área de transferência. O Claude copia pelo `wl-copy`, do pacote `wl-clipboard`.
+- Com texto selecionado ou a tela rolada para cima, a saída nova só aparece ao voltar ao fim.
+- O protótipo integra apenas o zsh. O bash fica para a #6.
+- Se o salvamento sem janela parar, ele só volta quando o servidor tmux for reiniciado.
+
+## Fora do escopo
+
+- Windows e macOS.
+- Grupos aninhados.
+- Terminais remotos e sincronização entre máquinas.
+- Instalar, remover ou editar skills e plugins.
+- Estado detalhado de agentes que não sejam o Claude.
