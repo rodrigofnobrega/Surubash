@@ -129,6 +129,8 @@ export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
   let program;
   const app = {
     dir,
+    env,
+    run,
     page,
     tmux,
     sessions,
@@ -137,7 +139,7 @@ export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
       program = run("dbus-run-session", ["--", BINARY]);
       await until("terminal conectado", () => tmux("list-clients"));
       // O cliente do tmux pode chegar antes da janela, e as teclas se perderiam.
-      await until("janela visível", app.surfaces);
+      if (env.GDK_BACKEND === "broadway") await until("janela visível", app.surfaces);
     },
     async waitExit() {
       await until("programa encerrado", () => program.exitCode !== null);
