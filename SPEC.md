@@ -69,9 +69,25 @@ Nenhum processo sobrevive ao desligamento. Encerrar a sessão do usuário també
 
 Cada terminal da interface se conecta a uma sessão do tmux. O tmux usa configuração própria, sem barra nem tecla de prefixo, e não lê a do usuário. O servidor é iniciado em um escopo próprio do systemd (`systemd-run --user --scope`), separado do processo da janela. As variáveis `TMUX` e `TMUX_PANE` são removidas do shell, para que os programas se comportem como em um terminal comum.
 
+Cada terminal tem um identificador interno (UUID), que é o nome da sessão no tmux e do arquivo de histórico. O nome exibido é texto livre e nunca é usado como alvo do tmux nem como nome de arquivo.
+
+O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos o histórico salvo é apagado.
+
+A confirmação ao fechar aparece quando há um comando em primeiro plano, segundo o `/proc`. Laços só com comandos internos do shell e tarefas em segundo plano não são percebidos.
+
 O salvamento sem janela só copia o estado do tmux para o disco. Se ele parar, os terminais continuam vivos.
 
 **Decisão: tmux.** O protótipo atendeu à sobrevivência dos processos e às metas de desempenho, e os sinais visíveis do tmux foram resolvidos por configuração. Um daemon próprio exigiria manter emulação de terminal e histórico por conta própria, sem ganho nos casos medidos.
+
+### Atalhos
+
+| Ação | Atalho |
+|---|---|
+| Novo terminal | Ctrl+Shift+T |
+| Renomear | Ctrl+Shift+R |
+| Fechar terminal | Ctrl+Shift+W |
+| Próximo e anterior | Ctrl+Tab e Ctrl+Shift+Tab |
+| Copiar e colar | Ctrl+Shift+C e Ctrl+Shift+V |
 
 ### Estado do shell
 Uma integração carregada só nos terminais do programa informa início, fim, duração e código de saída de cada comando. Há suporte a zsh e bash. Em outros shells, o terminal funciona sem indicador de estado.
@@ -133,6 +149,13 @@ Medido em um KWin aninhado, sem tela física.
 - Com texto selecionado ou a tela rolada para cima, a saída nova só aparece ao voltar ao fim.
 - O protótipo integra apenas o zsh. O bash fica para a #6.
 - Se o salvamento sem janela parar, ele só volta quando o servidor tmux for reiniciado.
+
+## Testes
+
+- `cargo test`: unitários e de integração com o tmux e o systemd do usuário.
+- `npm --prefix tests/e2e test`: ponta a ponta, com o programa em um navegador sem tela, pelo Broadway. Antes da primeira vez, rode `npm --prefix tests/e2e ci` e, se faltar o navegador, `npm --prefix tests/e2e exec playwright install chromium-headless-shell`.
+
+O teste ponta a ponta usa pastas temporárias e barramento D-Bus próprios e limpa tudo ao sair. Para rodar dois ao mesmo tempo, dê a cada um outro `SURUBASH_E2E_DISPLAY` (padrão 102). A porta é 8080 mais esse número, ou `SURUBASH_E2E_PORT`. As imagens ficam em `tests/e2e/capturas/`.
 
 ## Fora do escopo
 

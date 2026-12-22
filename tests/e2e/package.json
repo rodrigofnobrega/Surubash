@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "cargo build --manifest-path ../../Cargo.toml && node --test --test-concurrency=1 --test-reporter=spec"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

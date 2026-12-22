@@ -1,0 +1,173 @@
+// Sobe o programa em um navegador (Broadway), sem tocar em nada do usuário.
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const DISPLAY = Number(process.env.SURUBASH_E2E_DISPLAY ?? 102);
+const PORT = Number(process.env.SURUBASH_E2E_PORT ?? 8080 + DISPLAY);
+const BINARY = path.resolve(import.meta.dirname, "../../target/debug/surubash");
+const SCREENSHOTS = path.join(import.meta.dirname, "capturas");
+
+/** Espera `check` devolver um valor verdadeiro e o devolve. */
+export async function until(what, check, timeout = 10_000) {
+  const limit = Date.now() + timeout;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > limit) throw new Error(`tempo esgotado: ${what}`);
+    await sleep(50);
+  }
+}
+
+function portIsOpen() {
+  return new Promise((resolve) => {
+    const socket = net.connect(PORT, "127.0.0.1");
+    socket.on("connect", () => resolve(true)).on("error", () => resolve(false));
+    socket.on("connect", () => socket.destroy());
+  });
+}
+
+export async function start({ shell = "/bin/zsh" } = {}) {
+  if (await portIsOpen()) {
+    throw new Error(`porta ${PORT} em uso: escolha outro SURUBASH_E2E_DISPLAY`);
+  }
+
+  const dir = mkdtempSync(path.join(tmpdir(), "surubash-e2e-"));
+  const env = {
+    PATH: process.env.PATH,
+    LANG: process.env.LANG ?? "C.UTF-8",
+    XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+    SHELL: shell,
+    HOME: dir,
+    TMUX_TMPDIR: dir,
+    XDG_DATA_HOME: path.join(dir, "data"),
+    XDG_CONFIG_HOME: path.join(dir, "config"),
+    XDG_CACHE_HOME: path.join(dir, "cache"),
+    CLAUDE_CONFIG_DIR: path.join(dir, "claude"),
+    GDK_BACKEND: "broadway",
+    BROADWAY_DISPLAY: `:${DISPLAY}`,
+    GDK_DEBUG: "no-portals",
+    GSETTINGS_BACKEND: "memory",
+    GTK_A11Y: "none",
+  };
+  // Sem este arquivo, o zsh abre o assistente de primeira execução.
+  writeFileSync(path.join(dir, ".zshrc"), "");
+
+  const socketFile = path.join(env.XDG_RUNTIME_DIR, `broadway${DISPLAY + 1}.socket`);
+  const log = openSync(path.join(dir, "log"), "a");
+  const groups = [];
+  const run = (command, args) => {
+    const child = spawn(command, args, { env, detached: true, stdio: ["ignore", log, log] });
+    child.on("error", (error) => console.error(`${command}: ${error.message}`));
+    groups.push(child);
+    return child;
+  };
+  const tmux = (...args) => {
+    try {
+      const options = { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] };
+      return execFileSync("tmux", ["-L", "surubash", ...args], options).trim();
+    } catch {
+      return "";
+    }
+  };
+  const sessions = () =>
+    tmux("list-sessions", "-F", "#{session_id} #{session_name}")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => line.slice(1).split(" "))
+      .sort(([a], [b]) => a - b)
+      .map(([, id]) => id);
+
+  /** Escopo criado pelo `systemd-run` do programa para o servidor e o salvador. */
+  const serverScope = () => {
+    const pid = tmux("display", "-p", "#{pid}");
+    if (!pid) return [];
+    const cgroup = readFileSync(`/proc/${pid}/cgroup`, "utf8").trim();
+    return cgroup.match(/run-[^/]+\.scope$/) ?? [];
+  };
+
+  // Síncrono, para rodar também em `exit`, quando um teste quebra ou é interrompido.
+  const stop = () => {
+    process.off("exit", stop);
+    const scopes = [...sessions().map((id) => `surubash-${id}.scope`), ...serverScope()];
+    if (scopes.length) {
+      try {
+        execFileSync("systemctl", ["--user", "--quiet", "stop", ...scopes], { stdio: "ignore" });
+      } catch {
+        // O escopo já terminou por conta própria.
+      }
+    }
+    for (const { pid } of groups) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // O grupo já terminou.
+      }
+    }
+    rmSync(socketFile, { force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
+  process.on("exit", stop);
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
+
+  const server = run("gtk4-broadwayd", ["--address", "127.0.0.1", "--port", String(PORT), `:${DISPLAY}`]);
+  await until("Broadway no ar", async () => {
+    if (server.exitCode !== null) throw new Error("o gtk4-broadwayd não iniciou");
+    return portIsOpen();
+  });
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1100, height: 750 } });
+  await page.goto(`http://127.0.0.1:${PORT}/`);
+
+  let program;
+  const app = {
+    dir,
+    page,
+    tmux,
+    sessions,
+    async open() {
+      program = run("dbus-run-session", ["--", BINARY]);
+      await until("terminal conectado", () => tmux("list-clients"));
+    },
+    async waitExit() {
+      await until("programa encerrado", () => program.exitCode !== null);
+    },
+    /** Sessão que recebe o que é digitado, ou seja, a do terminal com foco. */
+    async typeAndFind(text) {
+      await page.keyboard.type(text);
+      const found = () => sessions().filter((id) => app.screen(id).includes(text));
+      const [id] = await until(`"${text}" em um terminal`, () => found().length && found());
+      return id;
+    },
+    /** Janelas, diálogos e menus visíveis. */
+    surfaces: () => page.locator("body > div:visible").count(),
+    /** Avisos do GTK. Os de quadro vêm do próprio Broadway. */
+    warnings: () =>
+      app
+        .read("log")
+        .split("\n")
+        .filter((line) => /\(surubash:\d+\)/.test(line) && !line.includes("gdk_frame_timings")),
+    screen: (id) => tmux("capture-pane", "-p", "-t", `=${id}:`),
+    read: (file) => {
+      try {
+        return readFileSync(path.join(dir, file), "utf8");
+      } catch {
+        return "";
+      }
+    },
+    async screenshot(name) {
+      mkdirSync(SCREENSHOTS, { recursive: true });
+      await page.screenshot({ path: path.join(SCREENSHOTS, `${name}.png`) });
+    },
+    async stop() {
+      await browser.close();
+      stop();
+    },
+  };
+  await app.open();
+  return app;
+}
