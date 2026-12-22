@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::str::Chars;
 use std::time::Duration;
 
-use crate::{alert, session, status};
+use crate::{agent, alert, launcher, session, status};
 
 /// Pasta de cada terminal, com os bytes do caminho e nada mais.
 pub const FOLDERS: &str = "folder";
@@ -32,6 +32,12 @@ pub fn prepare(dir: &Path, id: &str) -> io::Result<()> {
         text.push('\n');
     }
     text.push_str(SEPARATOR);
+    // Antes de o estado do shell ser descartado: é ele que diz o que estava aberto.
+    match agent::suspend(dir, id) {
+        Ok(None) => {}
+        Ok(Some(reason)) => text.push_str(&not_resumed(reason)),
+        Err(error) => text.push_str(&not_resumed(&error.to_string())),
+    }
     // Sem a integração do shell, não há arquivo de estado.
     let path = status::path(dir, id);
     if let Ok(old) = fs::read(&path) {
@@ -43,6 +49,10 @@ pub fn prepare(dir: &Path, id: &str) -> io::Result<()> {
         .truncate(true)
         .open(dir.join(DIR).join(id))?
         .write_all(text.as_bytes())
+}
+
+fn not_resumed(reason: &str) -> String {
+    format!("A conversa do Claude não foi retomada: {reason}.\n")
 }
 
 /// Comando do terminal restaurado, que vira o comando `shell` depois de mostrar o
@@ -73,8 +83,14 @@ pub fn has_ended(dir: &Path, id: &str) -> bool {
 }
 
 /// Tudo o que é gravado sobre um terminal, fora de `state.json`.
-pub fn files(dir: &Path, id: &str) -> [PathBuf; 6] {
-    [status::DIR, "history", FOLDERS, DIR, ENDED, alert::DIR].map(|sub| dir.join(sub).join(id))
+pub fn files(dir: &Path, id: &str) -> Vec<PathBuf> {
+    let subs = [status::DIR, "history", FOLDERS, DIR, ENDED, alert::DIR];
+    let agent = [agent::DIR, agent::RESUME, launcher::DIR];
+    let files = subs.into_iter().chain(agent);
+    files
+        .map(|sub| dir.join(sub).join(id))
+        .chain([alert::seen_path(dir, &alert::agent_key(id))])
+        .collect()
 }
 
 /// As últimas linhas que cabem nos limites, sem o espaço vazio do fim da tela.

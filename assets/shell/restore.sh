@@ -1,6 +1,6 @@
 # Abre um terminal restaurado: mostra o histórico salvo, entra na pasta salva e vira
 # o shell. Recebe a pasta de dados, o terminal e o comando do shell. Nada do que
-# rodava antes é executado de novo. Uma retomada, como a do Claude, entraria aqui.
+# rodava antes é executado de novo. A conversa do Claude é retomada depois, pela janela.
 text=$1/restore/$2
 folder=$1/folder/$2
 shift 2

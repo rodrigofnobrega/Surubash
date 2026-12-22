@@ -41,6 +41,19 @@ function portIsOpen() {
   });
 }
 
+/** Notificações recebidas, uma por linha. */
+export const NOTIFICATIONS = "notificacoes.jsonl";
+
+/** O barramento do teste inicia o serviço falso na primeira notificação, no lugar do serviço do sistema. */
+export function fakeNotifications(dir) {
+  const services = path.join(dir, "data/dbus-1/services");
+  mkdirSync(services, { recursive: true });
+  const script = path.join(import.meta.dirname, "notificacoes.py");
+  const name = "org.freedesktop.Notifications";
+  const service = `[D-BUS Service]\nName=${name}\nExec=/usr/bin/python3 "${script}" "${path.join(dir, NOTIFICATIONS)}"\n`;
+  writeFileSync(path.join(services, `${name}.service`), service);
+}
+
 /** `prepare` recebe a pasta temporária e o ambiente, que pode alterar, antes de o programa abrir. */
 export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
   if (await portIsOpen()) {

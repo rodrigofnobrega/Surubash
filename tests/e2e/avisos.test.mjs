@@ -1,24 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { ROW_HEIGHT, WINDOW_CLOSE, row, rowY, start, until } from "./app.mjs";
+import { NOTIFICATIONS as LOG, ROW_HEIGHT, WINDOW_CLOSE, fakeNotifications, row, rowY, start, until } from "./app.mjs";
 import { startKwin } from "./kwin.mjs";
 
 const TERMINAL = [600, 400];
-const LOG = "notificacoes.jsonl";
 const clip = (index) => ({ x: 14, y: rowY(index) - ROW_HEIGHT / 2, width: 175, height: ROW_HEIGHT });
-
-/** O barramento do teste inicia o serviço falso na primeira notificação, no lugar do serviço do sistema. */
-function fakeNotifications(dir) {
-  const services = path.join(dir, "data/dbus-1/services");
-  mkdirSync(services, { recursive: true });
-  const script = path.join(import.meta.dirname, "notificacoes.py");
-  const name = "org.freedesktop.Notifications";
-  const service = `[D-BUS Service]\nName=${name}\nExec=/usr/bin/python3 "${script}" "${path.join(dir, LOG)}"\n`;
-  writeFileSync(path.join(services, `${name}.service`), service);
-}
 
 /** Ações comuns às duas telas. */
 function helpers(app) {

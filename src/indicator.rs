@@ -3,11 +3,14 @@ use std::time::Duration;
 use gtk4::accessible;
 use gtk4::prelude::*;
 
+use crate::agent::Agent;
 use crate::alert::Outcome;
 use crate::status::{Finished, Status, clock, now};
 
 /// Classes da linha em cada estado, uma por vez. O CSS desenha o ladrilho a partir delas.
-const CLASSES: [&str; 4] = ["idle", "running", "done", "failed"];
+const CLASSES: [&str; 5] = ["idle", "running", "waiting", "done", "failed"];
+/// Classe da linha com o Claude aberto. Soma-se à do estado.
+const AGENT: &str = "agent";
 
 /// Troca o estado de uma linha da barra lateral. Vazio quer dizer sem estado.
 pub fn set_state(row: &gtk4::ListBoxRow, class: &str) {
@@ -19,7 +22,8 @@ pub fn set_state(row: &gtk4::ListBoxRow, class: &str) {
     }
 }
 
-/// Mostra na linha da barra lateral se o shell está processando e há quanto tempo.
+/// Mostra na linha da barra lateral se o shell ou o Claude está processando e há quanto
+/// tempo.
 #[derive(Clone)]
 pub struct Indicator {
     row: gtk4::ListBoxRow,
@@ -28,6 +32,8 @@ pub struct Indicator {
     pub icon: gtk4::Label,
     /// Cronômetro ou resultado da tarefa em destaque.
     pub note: gtk4::Label,
+    /// Segunda linha, sob o nome, que identifica um agente.
+    pub context: gtk4::Label,
 }
 
 impl Indicator {
@@ -40,10 +46,17 @@ impl Indicator {
             .visible(false)
             .css_classes(["note", "numeric"])
             .build();
+        let context = gtk4::Label::builder()
+            .label("Claude")
+            .xalign(0.0)
+            .visible(false)
+            .css_classes(["context"])
+            .build();
         Self {
             row: row.clone(),
             icon,
             note,
+            context,
         }
     }
 
@@ -51,37 +64,77 @@ impl Indicator {
         self.row.has_css_class("running")
     }
 
-    /// O destaque cobre o estado do shell, que continua na dica. Sem nenhum dos dois,
-    /// só o espaço do ladrilho aparece. Devolve quanto falta para o cronômetro mudar, se ele estiver à vista.
-    pub fn show(&self, status: Option<&Status>, highlight: Option<Outcome>) -> Option<Duration> {
-        let running = status.and_then(|status| status.running.as_ref());
-        let elapsed = running
+    /// O destaque cobre o estado do shell ou do agente, que continua na dica. Sem nenhum
+    /// deles, só o espaço do ladrilho aparece. Devolve quanto falta para o cronômetro
+    /// mudar, se ele estiver à vista.
+    pub fn show(
+        &self,
+        status: Option<&Status>,
+        agent: Option<&Agent>,
+        highlight: Option<Outcome>,
+    ) -> Option<Duration> {
+        let start = match agent {
+            // Para o shell, a sessão inteira do Claude é um só comando.
+            Some(agent) => agent.turn,
+            None => status.and_then(|status| Some(status.running.as_ref()?.start)),
+        };
+        let elapsed = start
             .filter(|_| highlight.is_none())
-            .map(|running| now().saturating_sub(running.start));
-        let (class, symbol, state) = match (highlight, status, running) {
-            (Some(outcome @ Outcome::Done), ..) => {
-                (outcome.class(), outcome.symbol(), "Tarefa concluída")
-            }
-            (Some(outcome), ..) => (outcome.class(), outcome.symbol(), "Tarefa com erro"),
-            (_, None, _) => ("", "", ""),
-            (_, _, None) => ("idle", "", "Parado"),
-            _ => ("running", "", "Processando"),
+            .map(|start| now().saturating_sub(start));
+        let (class, state) = match (highlight, status, start) {
+            (Some(outcome), ..) => (outcome.class(), describe_outcome(outcome)),
+            (_, None, _) => ("", ""),
+            (_, _, None) => ("idle", "Parado"),
+            _ => ("running", "Processando"),
         };
         let note = highlight.map(Outcome::note).or(elapsed.map(clock));
         self.note.set_visible(note.is_some());
         self.note.set_text(&note.unwrap_or_default());
-        self.icon.set_text(symbol);
+        self.icon
+            .set_text(highlight.map_or("", |outcome| outcome.symbol()));
         set_state(&self.row, class);
+        self.context.set_visible(agent.is_some());
+        if agent.is_some() {
+            self.row.add_css_class(AGENT);
+        } else {
+            self.row.remove_css_class(AGENT);
+        }
         self.icon
             .update_property(&[accessible::Property::Label(state)]);
+        let description = match agent {
+            Some(_) => format!("Claude. {state}"),
+            None => state.to_owned(),
+        };
         self.row
-            .update_property(&[accessible::Property::Description(state)]);
-        let result = highlight.map(|_| format!("{state}, não vista"));
-        let lines: Vec<String> = result.into_iter().chain(tooltip(status)).collect();
+            .update_property(&[accessible::Property::Description(&description)]);
+        let below = match agent {
+            Some(agent) => Some(describe_agent(agent)),
+            None => tooltip(status),
+        };
+        let unseen = highlight.filter(|outcome| *outcome != Outcome::Waiting);
+        let result = unseen.map(|_| format!("{state}, não vista"));
+        let lines: Vec<String> = result.into_iter().chain(below).collect();
         let tooltip = (!lines.is_empty()).then(|| lines.join("\n"));
         self.row.set_tooltip_text(tooltip.as_deref());
         elapsed.map(until_next_second)
     }
+}
+
+fn describe_outcome(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Waiting => "Esperando você",
+        Outcome::Done => "Tarefa concluída",
+        Outcome::Failed(_) => "Tarefa com erro",
+    }
+}
+
+fn describe_agent(agent: &Agent) -> String {
+    let state = match (agent.waiting, agent.turn) {
+        (Some(_), _) => "esperando você",
+        (None, Some(_)) => "processando",
+        (None, None) => "parado",
+    };
+    format!("Claude {state}")
 }
 
 /// Com uma folga, porque o `/proc/uptime` só tem centésimos.

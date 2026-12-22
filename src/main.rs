@@ -1,5 +1,7 @@
+mod agent;
 mod alert;
 mod indicator;
+mod launcher;
 mod layout;
 mod restore;
 mod session;
@@ -12,7 +14,7 @@ mod window;
 
 use std::ffi::OsStr;
 use std::time::Duration;
-use std::{env, io};
+use std::{env, io, process};
 
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
@@ -22,6 +24,17 @@ const APP_ID: &str = "io.github.rodrigofnobrega.Surubash";
 const SHIFT_ENTER: &[u8] = b"\x1b[13;2u";
 
 fn main() -> io::Result<glib::ExitCode> {
+    // Estes dois rodam dentro dos terminais, a todo momento: nada de tocar no resto.
+    let mut args = env::args_os().skip(1);
+    match args.next().as_deref().and_then(OsStr::to_str) {
+        Some("--claude") => process::exit(launcher::run(args.collect())),
+        Some("--hook") => {
+            agent::record();
+            return Ok(glib::ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+
     let dir = session::data_dir();
     session::install_assets(&dir)?;
 
