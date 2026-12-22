@@ -55,7 +55,7 @@ Aplicativo gráfico em Rust, para Linux, que abre, organiza e acompanha vários 
 
 ## Limite da persistência
 
-Nenhum processo sobrevive ao desligamento. Encerrar a sessão do usuário também pode encerrar os terminais. A restauração ocorre sempre que há estado salvo e o servidor tmux não existe mais, seja qual for a causa. Nesse caso, o terminal é recriado com um shell novo na mesma pasta, abaixo do histórico salvo. Comandos comuns não são reexecutados, porque repeti-los pode causar dano. A conversa do Claude é retomada com `claude --resume <session-id>`.
+Nenhum processo sobrevive ao desligamento. Encerrar a sessão do usuário também pode encerrar os terminais. A restauração ocorre ao abrir o programa, para todo terminal registrado que não tem mais sessão no tmux e cujo shell não terminou por conta própria. Nesse caso, o terminal é recriado com um shell novo na mesma pasta, abaixo do histórico salvo. Comandos comuns não são reexecutados, porque repeti-los pode causar dano. A conversa do Claude é retomada com `claude --resume <session-id>`.
 
 ## Arquitetura
 
@@ -77,26 +77,44 @@ Os nomes, os grupos e a ordem ficam em `state.json`, gravado pela janela a cada 
 |---|---|
 | Sessão viva com registro | Aparece com o nome e na ordem salvos |
 | Sessão viva sem registro | Aparece no fim, com nome padrão |
-| Sessão viva com registro em `lost` | Volta ao grupo e à posição de antes. Sem grupos, aparece no fim |
-| Registro sem sessão, com o servidor tmux ativo | O shell terminou: registro e histórico são apagados |
-| Nenhuma sessão viva | O servidor não existe mais: os registros vão para `lost`, e o histórico é mantido |
+| Registro sem sessão, com marca em `ended/<id>` | O shell terminou por conta própria: registro e arquivos são apagados |
+| Registro sem sessão e sem marca | O terminal é restaurado, com o mesmo identificador, grupo e posição |
 | Arquivo ilegível | É renomeado para `state.json.ilegivel-<data>`, com aviso, e as sessões vivas aparecem com nomes padrão |
 
-A lista `lost` guarda, para a restauração da #5, os terminais que sumiram com o servidor. Eles não aparecem na barra lateral e continuam guardados mesmo que outro servidor seja iniciado depois. O servidor tmux também sai quando a última sessão termina. Por isso, se todos os shells terminarem com o programa fechado, os registros também vão para `lost`.
+A lista `lost` guarda os terminais que terminaram com a janela aberta sem que ninguém os encerrasse, como na queda do servidor. Eles saem da barra lateral e são restaurados na próxima abertura.
 
 `state.json` tem três campos:
 
 | Campo | Conteúdo |
 |---|---|
 | `terminals` | Identificador e nome dos terminais, na ordem da barra lateral |
-| `lost` | O mesmo, para os que sumiram com o servidor |
+| `lost` | O mesmo, para os que esperam a próxima abertura |
 | `layout` | Lista de `{"terminal": id}` e `{"group": {"id", "name", "collapsed", "terminals": [id]}}`, na ordem da barra lateral |
 
 `layout` inclui os identificadores de `lost`. É assim que um terminal perdido lembra o grupo e a posição: restaurá-lo é passar o registro de `lost` para `terminals`. Um grupo só guarda identificadores de terminais, então o formato não permite grupo dentro de grupo. Sem nenhum grupo, `layout` não é gravado e vale a ordem das listas, com os perdidos antes dos vivos.
 
-O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos o histórico e o estado salvos são apagados.
+Os outros arquivos ficam em pastas com um arquivo por terminal, de nome `<id>`:
+
+| Pasta | Conteúdo | Quem grava |
+|---|---|---|
+| `history` | Histórico, com cores | Salvamento sem janela, a cada 10 segundos |
+| `folder` | Caminho da pasta atual | Salvamento sem janela, a cada 10 segundos |
+| `status` | Estado do shell | Integração do shell |
+| `restore` | Texto mostrado acima do shell novo. Some 2 segundos depois | Janela, ao restaurar |
+| `ended` | Vazio: marca o fim voluntário do shell | tmux |
+
+O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos os arquivos salvos do terminal são apagados.
 
 A confirmação ao fechar aparece quando a integração do shell informa um comando em execução ou quando há um em primeiro plano, segundo o `/proc`. Sem a integração, laços só com comandos internos do shell não são percebidos. Tarefas em segundo plano nunca são.
+
+### Restauração
+- **Fim voluntário:** só `exit`, Ctrl+D ou o fim normal do shell tiram o terminal da lista, com o programa aberto ou fechado. Um shell encerrado por sinal volta na próxima abertura. É o que acontece no fim da sessão do usuário, quando o systemd para os escopos. O zsh termina com 1 ao receber SIGHUP, como em um `exit` após um erro, então a integração troca esse código por 129.
+- **Tamanho do histórico:** as últimas 10 mil linhas, até 4 MiB por terminal. O que passa disso é descartado do começo. Restaurar várias vezes respeita os mesmos limites, e cada restauração acrescenta uma marca.
+- **Tela alternativa:** com um programa como o vim aberto, é salva a tela normal que ele cobriu, e não a dele.
+- **Conteúdo:** ao restaurar, só passam texto, cores e estilos. As outras sequências, inclusive links, são removidas.
+- **Queda logo após restaurar:** o histórico salvo só é substituído depois de o texto antigo estar no tmux. Uma queda perde, no máximo, os últimos 10 segundos.
+- **Pasta:** se a salva não existir mais ou não puder ser aberta, vale a do usuário.
+- **Estado do shell:** o anterior é descartado, porque os instantes contam desde que a máquina ligou.
 
 O salvamento sem janela só copia o estado do tmux para o disco. Se ele parar, os terminais continuam vivos.
 
@@ -213,6 +231,9 @@ Medido em um KWin aninhado, sem tela física.
 - Recarregar um `.bashrc` que redefine `PROMPT_COMMAND` inteiro como lista, ou um `.zshrc` que redefine `precmd_functions`, deixa o terminal como processando até o comando seguinte.
 - Programas que ficam abertos, como editores, `ssh` e `sudo -s`, contam como um único comando em execução.
 - Se o `/etc/zsh/zshenv` definir `ZDOTDIR`, a integração com o zsh não é carregada.
+- Um `exit` nos 2 segundos seguintes à restauração não conta como voluntário, e o terminal volta na próxima abertura. É o que protege o histórico se o shell novo não conseguir abrir.
+- Um `TRAPHUP` ou `trap … HUP` do `.zshrc` substitui o da integração. Nesse caso, o fim da sessão do usuário pode ser confundido com um `exit`.
+- Mudanças na configuração do tmux só valem quando o servidor é reiniciado.
 - Se o salvamento sem janela parar, ele só volta quando o servidor tmux for reiniciado.
 
 ## Testes
