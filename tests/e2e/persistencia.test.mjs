@@ -255,21 +255,17 @@ describe("terminais vivos com o programa fechado", () => {
     await closeWindow();
     app.tmux("kill-server");
     await count(0);
-    await reopen();
-    await count(1);
-    assert.deepEqual(names(), ["Terminal 1"]);
-    assert.deepEqual(state().lost, before);
-
-    await closeWindow();
-    await reopen();
-    assert.deepEqual(state().lost, before);
+    await app.open();
+    await count(3);
+    assert.deepEqual(state().terminals, before);
+    assert.deepEqual(state().lost, []);
     assert.equal(histories(), 3);
 
-    // Com a janela aberta, o terminal também vira registro perdido.
-    const [last] = state().terminals;
+    // Com a janela aberta, os terminais viram registros perdidos.
     app.tmux("kill-server");
-    await until("terminal fora da lista", () => names().length === 0);
-    assert.deepEqual(state().lost, [...before, last]);
+    await until("terminais fora da lista", () => names().length === 0);
+    assert.deepEqual(state().lost, before);
+    assert.equal(histories(), 3);
   });
 
   step("não gera avisos do GTK", () => assert.deepEqual(app.warnings(), []));
