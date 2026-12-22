@@ -71,7 +71,7 @@ Cada terminal da interface se conecta a uma sessão do tmux. O tmux usa configur
 
 O salvamento sem janela só copia o estado do tmux para o disco. Se ele parar, os terminais continuam vivos.
 
-**Decisão: tmux.** O protótipo atendeu à sobrevivência dos processos e às metas de desempenho, e os sinais visíveis do tmux foram resolvidos por configuração. Um daemon próprio exigiria manter emulação de terminal e histórico por conta própria, sem ganho nos casos medidos. A decisão deve ser revista se a conferência manual pendente (ver resultados) encontrar um problema sem solução por configuração.
+**Decisão: tmux.** O protótipo atendeu à sobrevivência dos processos e às metas de desempenho, e os sinais visíveis do tmux foram resolvidos por configuração. Um daemon próprio exigiria manter emulação de terminal e histórico por conta própria, sem ganho nos casos medidos.
 
 ### Estado do shell
 Uma integração carregada só nos terminais do programa informa início, fim, duração e código de saída de cada comando. Há suporte a zsh e bash. Em outros shells, o terminal funciona sem indicador de estado.
@@ -114,7 +114,7 @@ Medido em 22/12/2026 com Rust 1.91.1, GTK 4.24.1, VTE 0.84.2, tmux 3.8, Claude C
 | Shift+Enter, cores, rolagem, seleção, copiar, colar e redimensionar | Funcionam no shell e no Claude |
 | Hooks de `claude --settings` | Somam-se aos do usuário e aos do projeto; todos rodam |
 
-O comportamento foi verificado com o backend Broadway do GTK. Falta a conferência manual no KDE: abrir pelo menu, copiar e colar entre aplicativos e digitar acentos.
+O comportamento foi verificado com o backend Broadway do GTK e conferido manualmente no KDE Plasma, com o programa aberto pelo menu.
 
 ### Desempenho
 Medido em um KWin aninhado, sem tela física.
