@@ -110,6 +110,13 @@ row.agent { min-height: 44px; }
 row:selected .context { color: @text_muted; }
 row:selected .context.high { background: @waiting; color: @waiting_text; }
 
+/* Detalhes do agente aberto, no pé da barra lateral */
+.details { border-top: 1px solid @wall_line; padding: 8px 12px; font-size: 0.88em; }
+.details .name { font-weight: 700; }
+.details .key { color: @wall_muted; }
+.details .value { color: @wall_text; }
+.details .value.high { color: @wall_waiting_text; font-size: 1em; }
+
 /* Vazio e erro da página */
 .empty .title { font-size: 1.3em; font-weight: 700; }
 .empty .tile { min-width: 36px; min-height: 36px; border: 2px solid @accent; }

@@ -91,13 +91,20 @@ Linha com a classe `group`; dentro, `arrow`, `name` e `count`.
 Um grupo aberto não repete o alerta: as próprias linhas o mostram.
 
 ### Agente Claude e contexto
-A linha ganha a classe `agent` e uma segunda linha de texto, com a classe `context`, sob o nome. É ela que identifica o agente. Até a #9 trazer o contexto, o texto é só `Claude`.
+A linha ganha a classe `agent` e uma segunda linha de texto, com a classe `context`, sob o nome. É ela que identifica o agente. Ao lado de uma nota, o texto pode ser abreviado no meio (`conte… 86%`), mas o percentual nunca é cortado nem alarga a barra.
 
 | Estado | Classe | Texto |
 |---|---|---|
 | Normal | `context` | `Claude · 41%` |
 | Alto, a partir de 80% | `context high` | `contexto alto · 86%`, em etiqueta cheia |
 | Sem dados | `context` | `Claude · sem leitura` |
+
+### Detalhes do agente
+Com um agente no terminal aberto, o pé da barra lateral mostra a classe `details`, separada por um traço `wall_line`: o nome da conversa (`name`) e, em duas colunas, Contexto, Tokens, Janela, Modelo e Pasta (`key` e `value`), em 0,88em. Sem agente, ela some.
+
+- O que falta aparece como `sem leitura`, e uma conversa sem nome, como `Conversa sem nome`.
+- A partir de 80%, o valor do contexto vira a mesma etiqueta cheia da linha: `86% · alto`.
+- Textos longos terminam em reticências, exceto a pasta, que perde o começo. O texto inteiro fica na dica.
 
 ## Outras telas
 

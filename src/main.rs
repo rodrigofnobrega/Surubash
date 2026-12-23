@@ -1,5 +1,7 @@
 mod agent;
 mod alert;
+mod context;
+mod details;
 mod indicator;
 mod launcher;
 mod layout;
@@ -9,6 +11,7 @@ mod skills;
 mod skills_panel;
 mod state;
 mod status;
+mod statusline;
 mod theme;
 mod window;
 
@@ -24,7 +27,7 @@ const APP_ID: &str = "io.github.rodrigofnobrega.Surubash";
 const SHIFT_ENTER: &[u8] = b"\x1b[13;2u";
 
 fn main() -> io::Result<glib::ExitCode> {
-    // Estes dois rodam dentro dos terminais, a todo momento: nada de tocar no resto.
+    // Estes três rodam dentro dos terminais, a todo momento: nada de tocar no resto.
     let mut args = env::args_os().skip(1);
     match args.next().as_deref().and_then(OsStr::to_str) {
         Some("--claude") => process::exit(launcher::run(args.collect())),
@@ -32,6 +35,7 @@ fn main() -> io::Result<glib::ExitCode> {
             agent::record();
             return Ok(glib::ExitCode::SUCCESS);
         }
+        Some("--statusline") => process::exit(statusline::run(args.collect())),
         _ => {}
     }
 

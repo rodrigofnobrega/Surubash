@@ -32,6 +32,7 @@ export const prepareClaude = (api) => (dir, env) => {
   const project = { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true };
   const config = {
     hasCompletedOnboarding: true,
+    hasSeenAutoDefaultNudge: true,
     theme: "dark",
     customApiKeyResponses: { approved: [KEY.slice(-20)], rejected: [] },
     projects: { [path.join(dir, "projeto")]: project },

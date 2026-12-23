@@ -15,6 +15,7 @@ use vte4::prelude::*;
 use self::groups::Header;
 use crate::agent::{self, Agent};
 use crate::alert::Tracker;
+use crate::details::Details;
 use crate::indicator::Indicator;
 use crate::layout::{Item, Layout, Place};
 use crate::restore;
@@ -60,6 +61,7 @@ struct Window {
     window: gtk4::ApplicationWindow,
     list: gtk4::ListBox,
     pages: gtk4::Stack,
+    details: Details,
     new_group: gtk4::Button,
     /// Pai dos dois popovers. Se fosse a linha, ela ficaria com o foco e o realce
     /// de ponteiro depois de o popover fechar.
@@ -176,6 +178,8 @@ impl Window {
             .build();
         sidebar.append(&header);
         sidebar.append(&scroll);
+        let details = Details::new();
+        sidebar.append(&details.area);
 
         let menu = gtk4::PopoverMenu::from_model(gio::MenuModel::NONE);
         menu.set_has_arrow(false);
@@ -212,6 +216,7 @@ impl Window {
             window,
             list,
             pages,
+            details,
             new_group,
             sidebar,
             menu,
@@ -273,6 +278,10 @@ impl Window {
         let ui = self.clone();
         self.list.connect_row_selected(move |_, _| {
             let page = ui.selected().map(|terminal| terminal.id);
+            match &page {
+                Some(id) => _ = ui.refresh(id),
+                None => ui.details.show(None),
+            }
             ui.pages
                 .set_visible_child_name(page.as_deref().unwrap_or(EMPTY_PAGE));
             ui.update_headers();
@@ -342,6 +351,9 @@ impl Window {
         let status = Status::read(&dir, id);
         let agent = Agent::read(&dir, id, status.as_ref());
         let indicator = self.find(id)?.indicator;
+        if self.selected().is_some_and(|terminal| terminal.id == id) {
+            self.details.show(agent.as_ref());
+        }
         indicator.show(status.as_ref(), agent.as_ref(), self.highlight(id))
     }
 
