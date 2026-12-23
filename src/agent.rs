@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::alert::LONG_TASK;
+use crate::context::Context;
 use crate::status::{self, Finished, Status, now};
 use crate::{restore, session};
 
@@ -51,6 +52,9 @@ pub struct Agent {
     asked: Option<u64>,
     /// Último turno de 10 segundos ou mais que não foi interrompido.
     last: Option<Finished>,
+    /// Última leitura do contexto e o Claude que a fez. Pode chegar antes do
+    /// `SessionStart` dele: quem lê passa por `context`.
+    context: Option<(Process, Context)>,
 }
 
 /// O instante de início distingue o processo de outro que receba o mesmo número.
@@ -117,6 +121,29 @@ impl Agent {
         self.turn.is_some() || self.waiting.is_some()
     }
 
+    /// Contexto da conversa aberta.
+    pub fn context(&self) -> Option<&Context> {
+        let (process, context) = self.context.as_ref()?;
+        let is_current = self.process == Some(*process) && self.session == context.session;
+        is_current.then_some(context)
+    }
+
+    fn observe(&mut self, new: Context, process: Process) {
+        // Ao trocar de conversa, o `SessionStart` vem antes: esta é da anterior.
+        if self.process == Some(process) && self.session != new.session {
+            return;
+        }
+        let old = self
+            .context
+            .take()
+            .filter(|(owner, old)| *owner == process && old.session == new.session);
+        let new = match old {
+            Some((_, old)) => new.after(&old),
+            None => new,
+        };
+        self.context = Some((process, new));
+    }
+
     fn apply(&mut self, event: &Event, process: Process, command: &str, now: Duration) {
         let name = event.hook_event_name.as_str();
         if self.process != Some(process) {
@@ -127,6 +154,7 @@ impl Agent {
             *self = Self {
                 process: Some(process),
                 last: self.last.take(),
+                context: self.context.take(),
                 folder: event.cwd.clone(),
                 ..Self::default()
             };
@@ -140,6 +168,8 @@ impl Agent {
                 if event.source != "compact" {
                     self.has_messages = event.source == "resume";
                     self.end_turn();
+                } else if let Some((_, context)) = &mut self.context {
+                    context.compact();
                 }
             }
             // Um sinal também encerra a sessão. No desligamento da máquina, a conversa
@@ -186,6 +216,9 @@ impl Agent {
         }
         if self.waiting.is_none() {
             self.asked = None;
+        }
+        if self.context().is_none() {
+            self.context = None;
         }
     }
 
@@ -259,10 +292,7 @@ pub fn record() {
     let mut input = Vec::new();
     let _ = io::stdin().read_to_end(&mut input);
     let is_print = env::var("CLAUDE_CODE_ENTRYPOINT").is_ok_and(|entry| entry.starts_with("sdk"));
-    let process = env::var(PROCESS).ok().and_then(|id| id.parse().ok());
-    let (Some(process), Some((dir, id)), false) =
-        (process.and_then(Process::of), terminal(), is_print)
-    else {
+    let (Some(process), Some((dir, id)), false) = (caller(), terminal(), is_print) else {
         return;
     };
     if let Ok(event) = serde_json::from_slice(&input) {
@@ -271,6 +301,20 @@ pub fn record() {
             agent.apply(&event, process, &command, now());
         });
     }
+}
+
+/// Grava o contexto que o Claude informou à statusline. Uma falha é ignorada.
+pub fn record_context(status: &Value) {
+    if let (Some(process), Some((dir, id)), Some(context)) =
+        (caller(), terminal(), Context::parse(status))
+    {
+        let _ = update(&dir, &id, |agent| agent.observe(context, process));
+    }
+}
+
+/// O Claude que executou este processo.
+fn caller() -> Option<Process> {
+    Process::of(env::var(PROCESS).ok()?.parse().ok()?)
 }
 
 /// Pasta de dados e terminal em que este processo roda.
@@ -474,6 +518,54 @@ mod tests {
         let exit = json!({"reason": "prompt_input_exit"});
         apply(&mut agent, &[(5, "SessionEnd", exit)]);
         assert_eq!(agent.session, "");
+    }
+
+    #[test]
+    fn o_contexto_e_o_da_conversa_aberta() {
+        let context = |session: &str, tokens: u64| {
+            Context::parse(&json!({
+                "session_id": session,
+                "workspace": {"current_dir": "/tmp"},
+                "context_window": {"total_input_tokens": tokens, "used_percentage": 90},
+            }))
+            .unwrap()
+        };
+        let tokens = |agent: &Agent| Some(agent.context()?.reading?.tokens);
+        let open = |agent: &mut Agent, session: &str, process, source: &str| {
+            let event = Event {
+                hook_event_name: "SessionStart".into(),
+                session_id: session.into(),
+                source: source.into(),
+                ..Event::default()
+            };
+            agent.apply(&event, process, "1.00", seconds(1));
+        };
+
+        // Ao retomar, a leitura pode chegar antes do evento.
+        let mut agent = Agent::default();
+        agent.observe(context("a", 10), PROCESS);
+        assert_eq!(tokens(&agent), None);
+        open(&mut agent, "a", PROCESS, "resume");
+        assert_eq!(tokens(&agent), Some(10));
+        // Compactar só descarta a leitura anterior.
+        open(&mut agent, "a", PROCESS, "compact");
+        agent.observe(context("a", 10), PROCESS);
+        assert_eq!(tokens(&agent), None);
+        assert!(agent.context().is_some());
+        agent.observe(context("a", 7), PROCESS);
+        assert_eq!(tokens(&agent), Some(7));
+        // Limpar troca a conversa, e a statusline da anterior não vale mais.
+        open(&mut agent, "b", PROCESS, "clear");
+        agent.observe(context("a", 8), PROCESS);
+        assert_eq!(agent.context(), None);
+        agent.observe(context("b", 9), PROCESS);
+        assert_eq!(tokens(&agent), Some(9));
+        // A mesma conversa em outro processo começa sem leitura.
+        let other = Process { id: 2, start: 2 };
+        open(&mut agent, "b", other, "resume");
+        assert_eq!(agent.context(), None);
+        agent.observe(context("b", 11), PROCESS);
+        assert_eq!(agent.context(), None);
     }
 
     #[test]

@@ -1,16 +1,19 @@
 use std::time::Duration;
 
-use gtk4::accessible;
 use gtk4::prelude::*;
+use gtk4::{accessible, pango};
 
 use crate::agent::Agent;
 use crate::alert::Outcome;
+use crate::context::Reading;
 use crate::status::{Finished, Status, clock, now};
 
 /// Classes da linha em cada estado, uma por vez. O CSS desenha o ladrilho a partir delas.
 const CLASSES: [&str; 5] = ["idle", "running", "waiting", "done", "failed"];
 /// Classe da linha com o Claude aberto. Soma-se à do estado.
 const AGENT: &str = "agent";
+/// Classe da segunda linha quando o contexto está perto do limite.
+const HIGH: &str = "high";
 
 /// Troca o estado de uma linha da barra lateral. Vazio quer dizer sem estado.
 pub fn set_state(row: &gtk4::ListBoxRow, class: &str) {
@@ -47,8 +50,9 @@ impl Indicator {
             .css_classes(["note", "numeric"])
             .build();
         let context = gtk4::Label::builder()
-            .label("Claude")
-            .xalign(0.0)
+            .halign(gtk4::Align::Start)
+            // Ao lado da nota, o texto pode não caber, mas o percentual, no fim, fica.
+            .ellipsize(pango::EllipsizeMode::Middle)
             .visible(false)
             .css_classes(["context"])
             .build();
@@ -93,7 +97,15 @@ impl Indicator {
         self.icon
             .set_text(highlight.map_or("", |outcome| outcome.symbol()));
         set_state(&self.row, class);
+        let reading = agent.and_then(|agent| agent.context()?.reading);
+        let context = describe_context(reading);
         self.context.set_visible(agent.is_some());
+        self.context.set_text(&context);
+        if reading.is_some_and(Reading::is_high) {
+            self.context.add_css_class(HIGH);
+        } else {
+            self.context.remove_css_class(HIGH);
+        }
         if agent.is_some() {
             self.row.add_css_class(AGENT);
         } else {
@@ -102,13 +114,13 @@ impl Indicator {
         self.icon
             .update_property(&[accessible::Property::Label(state)]);
         let description = match agent {
-            Some(_) => format!("Claude. {state}"),
+            Some(_) => format!("Claude. {state}. {context}"),
             None => state.to_owned(),
         };
         self.row
             .update_property(&[accessible::Property::Description(&description)]);
         let below = match agent {
-            Some(agent) => Some(describe_agent(agent)),
+            Some(agent) => Some(format!("{}\n{context}", describe_agent(agent))),
             None => tooltip(status),
         };
         let unseen = highlight.filter(|outcome| *outcome != Outcome::Waiting);
@@ -125,6 +137,14 @@ fn describe_outcome(outcome: Outcome) -> &'static str {
         Outcome::Waiting => "Esperando você",
         Outcome::Done => "Tarefa concluída",
         Outcome::Failed(_) => "Tarefa com erro",
+    }
+}
+
+fn describe_context(reading: Option<Reading>) -> String {
+    match reading {
+        None => "Claude · sem leitura".into(),
+        Some(reading) if reading.is_high() => format!("contexto alto · {}%", reading.percent),
+        Some(reading) => format!("Claude · {}%", reading.percent),
     }
 }
 

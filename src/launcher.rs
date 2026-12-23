@@ -1,4 +1,4 @@
-//! Abre o Claude com os hooks do programa, sem alterar a configuração do usuário.
+//! Abre o Claude com os hooks e a statusline do programa, sem alterar a configuração do usuário.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -9,7 +9,7 @@ use std::{env, fs, io};
 
 use serde_json::{Map, Value, json};
 
-use crate::{agent, session};
+use crate::{agent, session, statusline};
 
 /// Um arquivo por terminal, porque as opções do usuário podem ter segredos e, nos
 /// argumentos, ficariam visíveis na lista de processos.
@@ -52,18 +52,21 @@ pub fn run(args: Vec<OsString>) -> i32 {
     126
 }
 
-/// Grava as opções do usuário somadas aos hooks. `None` se não der: o Claude abre como
+/// Grava as opções do usuário somadas aos hooks e à statusline. `None` se não der: o Claude abre como
 /// foi chamado e mostra o próprio erro, se as opções forem inválidas.
 fn integrate(args: &[OsString]) -> Option<PathBuf> {
     let (dir, id) = agent::terminal()?;
     if !agent::path(&dir, &id).exists() {
         return None;
     }
-    let mut settings = match split(args).0 {
+    let (user, rest) = split(args);
+    let mut settings = match user {
         Some(user) => parse(user)?,
         None => Map::new(),
     };
-    add_hooks(&mut settings, &env::current_exe().ok()?)?;
+    let program = env::current_exe().ok()?;
+    add_hooks(&mut settings, &program)?;
+    add_statusline(&mut settings, &program, sources(&rest).to_str()?)?;
     let path = dir.join(DIR).join(id);
     let content = serde_json::to_vec(&settings).ok()?;
     session::write_private(&path, &content).ok()?;
@@ -105,9 +108,9 @@ fn parse(settings: &OsStr) -> Option<Map<String, Value>> {
 
 /// `None` se os hooks do usuário não têm o formato esperado.
 fn add_hooks(settings: &mut Map<String, Value>, program: &Path) -> Option<()> {
-    let program = program.to_str()?.replace('\'', r"'\''");
+    let program = quote(program.to_str()?);
     // Um hook que falha ou escreve algo aparece na conversa.
-    let command = format!("'{program}' --hook >/dev/null 2>&1 || :");
+    let command = format!("{program} --hook >/dev/null 2>&1 || :");
     let hook = json!({"type": "command", "command": command, "timeout": 5});
     let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
     for (event, matcher) in HOOKS {
@@ -115,6 +118,44 @@ fn add_hooks(settings: &mut Map<String, Value>, program: &Path) -> Option<()> {
         let groups = groups.or_insert_with(|| json!([])).as_array_mut()?;
         groups.push(json!({"matcher": matcher, "hooks": [hook]}));
     }
+    Some(())
+}
+
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Configurações que o Claude vai ler, segundo o último `--setting-sources`.
+fn sources<'a>(args: &[&'a OsStr]) -> &'a OsStr {
+    let options = args.iter().take_while(|arg| **arg != "--");
+    let values = options.enumerate().filter_map(|(index, arg)| {
+        let inline = arg.as_bytes().strip_prefix(b"--setting-sources=");
+        let next = || args.get(index + 1).filter(|_| *arg == "--setting-sources");
+        inline.map(OsStr::from_bytes).or_else(|| next().copied())
+    });
+    values.last().unwrap_or(OsStr::new(statusline::SOURCES))
+}
+
+/// Põe a statusline do programa no lugar da do usuário, que ela executa. As outras opções
+/// dela não são tocadas, e o Claude as soma às dos arquivos de configuração. `None` se a
+/// do usuário não tem o formato esperado.
+fn add_statusline(settings: &mut Map<String, Value>, program: &Path, sources: &str) -> Option<()> {
+    let line = settings.entry("statusLine").or_insert_with(|| json!({}));
+    let line = line.as_object_mut()?;
+    let user = match line.get("command") {
+        Some(command) => Some(command.as_str()?.to_owned()),
+        None => None,
+    };
+    let program = quote(program.to_str()?);
+    let argument = user.as_deref().map(quote).unwrap_or_default();
+    let find = || statusline::find_command(&env::current_dir().ok()?, sources);
+    // Se o programa sumir com o Claude aberto, vale a do usuário, na linha de baixo.
+    let fallback = user.or_else(find).unwrap_or_default();
+    let sources = quote(sources);
+    let command =
+        format!("[ -x {program} ] && exec {program} --statusline {sources} {argument}\n{fallback}");
+    line.insert("type".into(), "command".into());
+    line.insert("command".into(), command.into());
     Some(())
 }
 
@@ -141,6 +182,48 @@ mod tests {
                 rest.iter().map(OsStr::new).collect(),
             );
             assert_eq!(split(&given), expected);
+        }
+    }
+
+    #[test]
+    fn le_as_fontes_de_configuracao() {
+        for (given, expected) in [
+            (&["-c"][..], statusline::SOURCES),
+            (&["--setting-sources", "user", "oi"], "user"),
+            (&["--setting-sources=user", "--setting-sources=a,b"], "a,b"),
+            (&["--setting-sources="], ""),
+            (&["--", "--setting-sources", "user"], statusline::SOURCES),
+        ] {
+            let given: Vec<&OsStr> = given.iter().map(OsStr::new).collect();
+            assert_eq!(sources(&given), expected);
+        }
+    }
+
+    #[test]
+    fn a_statusline_guarda_a_do_usuario() {
+        let user = json!({"type": "command", "command": "echo 'oi'; exit 3", "padding": 2});
+        let mut settings = Map::from_iter([("statusLine".into(), user)]);
+        let run = |settings: &Map<String, Value>| {
+            let command = settings["statusLine"]["command"].as_str().unwrap();
+            let output = Command::new("/bin/sh").args(["-c", command]).output();
+            let output = output.unwrap();
+            (
+                output.status.code(),
+                String::from_utf8(output.stdout).unwrap(),
+            )
+        };
+        let mut missing = settings.clone();
+        // No lugar do programa, `echo` mostra o que ele recebe.
+        add_statusline(&mut settings, Path::new("/bin/echo"), "user").unwrap();
+        assert_eq!(settings["statusLine"]["padding"], 2);
+        let expected = "--statusline user echo 'oi'; exit 3\n";
+        assert_eq!(run(&settings), (Some(0), expected.into()));
+        add_statusline(&mut missing, Path::new("/nao/existe"), "user").unwrap();
+        assert_eq!(run(&missing), (Some(3), "oi\n".into()));
+
+        for invalid in [json!(null), json!([]), json!({"command": 1})] {
+            let mut settings = Map::from_iter([("statusLine".into(), invalid)]);
+            assert!(add_statusline(&mut settings, Path::new("x"), "").is_none());
         }
     }
 
