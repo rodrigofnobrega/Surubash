@@ -91,7 +91,7 @@ Linha com a classe `group`; dentro, `arrow`, `name` e `count`.
 Um grupo aberto não repete o alerta: as próprias linhas o mostram.
 
 ### Agente Claude e contexto
-A linha ganha a classe `agent` e uma segunda linha de texto, com a classe `context`, sob o nome. É ela que identifica o agente. Ao lado de uma nota, o texto pode ser abreviado no meio (`conte… 86%`), mas o percentual nunca é cortado nem alarga a barra.
+A linha ganha a classe `agent` e uma segunda linha de texto, com a classe `context`, sob o nome. É ela que identifica o agente. Ao lado de uma nota, o texto pode perder o começo (`…alto · 86%`), mas o percentual nunca é cortado nem alarga a barra.
 
 | Estado | Classe | Texto |
 |---|---|---|
@@ -131,5 +131,5 @@ Quatro ladrilhos da parede. Em três, o quarto de círculo de "processando" se j
 
 ## Foco e movimento
 
-- O foco do teclado é um contorno de 2 px: `wall_text` sobre a parede e `accent` sobre o vidrado. Nunca o remova.
+- O foco do teclado é um contorno de 2 px: `wall_text` sobre a parede e `accent` sobre o vidrado, o que inclui a linha selecionada e o botão de fechar dela. Nunca o remova.
 - Não há animação própria. O tempo que avança já mostra que algo roda, e uma animação contínua em cada linha custaria quadros ao terminal. As transições do GTK seguem a preferência do sistema por menos movimento.

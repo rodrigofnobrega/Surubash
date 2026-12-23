@@ -52,7 +52,7 @@ impl Indicator {
         let context = gtk4::Label::builder()
             .halign(gtk4::Align::Start)
             // Ao lado da nota, o texto pode não caber, mas o percentual, no fim, fica.
-            .ellipsize(pango::EllipsizeMode::Middle)
+            .ellipsize(pango::EllipsizeMode::Start)
             .visible(false)
             .css_classes(["context"])
             .build();
