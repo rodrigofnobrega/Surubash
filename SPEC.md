@@ -103,8 +103,8 @@ Os outros arquivos ficam em pastas com um arquivo por terminal, de nome `<id>`:
 | `restore` | Texto mostrado acima do shell novo. Some 2 segundos depois | Janela, ao restaurar |
 | `seen` | Aviso já visto. O dos turnos do Claude fica em `<id>.claude` | Janela |
 | `ended` | Vazio: marca o fim voluntário do shell | tmux |
-| `agent` | Estado do Claude | Hooks do Claude e janela, com trava |
-| `settings` | Opções passadas ao Claude: os hooks e o `--settings` do usuário | Função `claude` |
+| `agent` | Estado e contexto do Claude | Hooks e statusline do Claude e janela, com trava |
+| `settings` | Opções passadas ao Claude: os hooks, a statusline e o `--settings` do usuário | Função `claude` |
 | `resume` | Conversa a retomar quando o terminal for aberto | Janela, ao restaurar |
 
 O shell de cada terminal roda em um escopo próprio do systemd, `surubash-<id>.scope`. Fechar o terminal para esse escopo: os processos recebem SIGTERM e SIGHUP e, após 2 segundos, SIGKILL. Isso alcança também os processos em segundo plano e os que saíram da árvore do shell. Quando o shell termina sozinho (`exit`), processos desvinculados dele continuam, como em um terminal comum. Nos dois casos os arquivos salvos do terminal são apagados.
@@ -206,7 +206,7 @@ Para o shell, uma sessão do Claude aberta é um único comando longo. Por isso,
 - **Outros usos:** `claude -p`, os subcomandos e `--version` não marcam o terminal. Nos dois últimos nenhum hook dispara, e o `-p` é reconhecido por `CLAUDE_CODE_ENTRYPOINT`.
 - **Fechar:** um agente parado não conta como processando ao apagar um grupo. Fechar o terminal dele pede confirmação mesmo assim, porque há uma conversa aberta.
 
-**Integração.** A integração do shell define uma função `claude`, que chama `surubash --claude`. Ele grava as opções em `settings/<id>`, acrescenta `--settings` com esse arquivo e vira o Claude, no mesmo processo. Nada é escrito no `settings.json`, e os hooks do usuário continuam rodando. Com `--settings` repetido, o Claude 2.1.356 só usa o último. Por isso o do usuário é somado ao do programa em vez de passar ao lado dele. A statusline da #9 entra no mesmo arquivo. Se as opções do usuário forem inválidas, o Claude abre sem os hooks e mostra o próprio erro.
+**Integração.** A integração do shell define uma função `claude`, que chama `surubash --claude`. Ele grava as opções em `settings/<id>`, acrescenta `--settings` com esse arquivo e vira o Claude, no mesmo processo. Nada é escrito no `settings.json`, e os hooks do usuário continuam rodando. Com `--settings` repetido, o Claude 2.1.356 só usa o último. Por isso o do usuário é somado ao do programa em vez de passar ao lado dele. A statusline do programa entra no mesmo arquivo. Se as opções do usuário forem inválidas, o Claude abre sem os hooks e mostra o próprio erro.
 
 Um alias do usuário continua valendo e chega à função. Uma função `claude` do usuário fica no lugar da do programa. Com ela, com um alias para o caminho completo ou com o executável chamado pelo caminho, o terminal mostra só o indicador comum.
 
@@ -214,8 +214,18 @@ Um alias do usuário continua valendo e chega à função. Uma função `claude`
 
 **Retomada.** Ao restaurar um terminal, a conversa vai para `resume/<id>` se o comando que a abriu ainda estava em execução quando o shell morreu. Sair do Claude a encerra. Um sinal, como no desligamento, não. Sem nenhuma mensagem, não há o que retomar. O shell abre na pasta da conversa e, na primeira vez que a pessoa abre o terminal, a janela digita nele `claude --resume <id>`. Assim valem a função, os aliases e o ambiente do usuário. O terminal que o programa mostra ao iniciar conta como aberto. Só um UUID válido é usado. Se a conversa não existir mais, o Claude mostra o motivo e o shell continua. Se o registro for inválido, o motivo aparece acima do prompt.
 
-### Contexto, skills e plugins
-- **Contexto:** `context_window.used_percentage`, da statusline. Pode vir nulo no início e após compactar.
+### Contexto do Claude
+O Claude passa à statusline um JSON com o contexto, o modelo, a pasta e o nome da conversa. Ele a executa ao abrir, depois de cada resposta, ao compactar, limpar, retomar e renomear. O programa põe a sua no lugar da do usuário: `surubash --statusline` grava os dados em `agent/<id>` e, no mesmo processo, vira a do usuário. Isto foi conferido no Claude 2.1.356:
+
+- **Percentual:** `context_window.used_percentage`, sem recalcular. Com a compactação automática ligada, ele é a parte usada do limite dela, e não da janela do modelo. Por isso, 80 mil tokens em uma janela de 1 milhão podem ser 20%.
+- **Sem leitura:** antes da primeira resposta e depois de limpar ou compactar, o percentual vem nulo, e os tokens, zerados. A interface mostra `sem leitura`, nunca 0%.
+- **Compactar:** o `SessionStart` com `compact` descarta a leitura. Uma statusline atrasada que traga os mesmos tokens de antes é ignorada.
+- **Conversa e processo:** a leitura só vale para o processo e a conversa abertos. Ao limpar ou retomar dentro do Claude, o hook vem cerca de 300 ms antes da statusline. Ao abrir o Claude, os dois quase coincidem, e a leitura que chegar primeiro espera o hook.
+- **Detalhes:** ficam no pé da barra lateral e só aparecem quando o terminal aberto tem um agente. Não tiram espaço do terminal.
+
+**Statusline do usuário.** Continua com a mesma entrada, saída, cores, linhas e código de saída, e segue o que ele mudar com o Claude aberto. A precedência é a do Claude: `--settings`, `.claude/settings.local.json` na raiz do repositório (em um worktree, na da cópia principal) e na pasta, `.claude/settings.json` da pasta e `settings.json` do usuário, em `CLAUDE_CONFIG_DIR` ou `~/.claude`. `--setting-sources` é respeitado. O Claude soma as opções como `padding` entre os arquivos, então elas não são copiadas. Se a gravação falhar ou passar de 500 ms, a do usuário roda mesmo assim. Se o executável do programa sumir, roda a que valia quando o Claude abriu.
+
+### Skills e plugins
 - **Plugins:** `claude plugin list --json`, executado na pasta do terminal, porque os plugins ativos dependem do projeto. O executável é procurado no `PATH` e em `~/.local/bin`, que não está no `PATH` de programas abertos pelo menu. Depois de 15 segundos sem resposta, a consulta é cancelada. Uma falha é explicada no painel e só afeta os plugins e as skills deles.
 - **Skills:** pastas pessoal (`~/.claude/skills`), de projeto, de plugins e da conta (`~/.claude/skills/synced`). `CLAUDE_CONFIG_DIR` substitui `~/.claude`. As skills embutidas não têm arquivo e não são listadas.
 - **Skills de projeto:** `.claude/skills` da pasta do terminal até a raiz do repositório. Fora de um repositório, a busca sobe até a pasta pessoal, sem incluí-la, ou até a raiz do sistema. O Claude 2.1.356 faz o mesmo.
@@ -263,6 +273,9 @@ Medido em um KWin aninhado, sem tela física.
 - Recarregar um `.bashrc` que redefine `PROMPT_COMMAND` inteiro como lista, ou um `.zshrc` que redefine `precmd_functions`, deixa o terminal como processando até o comando seguinte.
 - Uma conversa suspensa com Ctrl+Z não é retomada após reiniciar.
 - Um terminal aberto por uma versão anterior à integração com o Claude mostra só o indicador comum.
+- Uma statusline em configurações gerenciadas prevalece sobre `--settings`. Com ela, ou com `disableAllHooks`, o contexto fica `sem leitura`.
+- Sem statusline do usuário, a do programa não mostra nada nem ocupa linha, mas o Claude deixa de exibir a dica `? for shortcuts` no rodapé, como com qualquer statusline.
+- Logo após `claude --resume`, o Claude pode calcular o percentual sobre a janela inteira, e o valor sai menor que o real. Ele se corrige na resposta seguinte.
 - Programas que ficam abertos, como editores, `ssh` e `sudo -s`, contam como um único comando em execução.
 - Se o `/etc/zsh/zshenv` definir `ZDOTDIR`, a integração com o zsh não é carregada.
 - Um `exit` nos 2 segundos seguintes à restauração não conta como voluntário, e o terminal volta na próxima abertura. É o que protege o histórico se o shell novo não conseguir abrir.
