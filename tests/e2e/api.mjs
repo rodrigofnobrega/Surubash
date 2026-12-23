@@ -2,15 +2,16 @@
 import http from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 
-/** Último texto digitado pela pessoa. O Claude acrescenta lembretes em blocos próprios. */
-function prompt(messages) {
+/** Último texto digitado pela pessoa, com um destes verbos. O Claude acrescenta lembretes em blocos próprios. */
+function prompt(messages, verbs = /^(espere|execute|pergunte|falhe|diga|gaste) /) {
   const texts = messages
     .filter(({ role }) => role === "user")
     .flatMap(({ content }) => (typeof content === "string" ? [content] : content.map(({ text }) => text ?? "")));
-  return texts.findLast((text) => /^(espere|execute|pergunte|falhe|diga) /.test(text)) ?? "";
+  return texts.findLast((text) => verbs.test(text)) ?? "";
 }
 
-/** `espere N` demora N segundos, `execute X` pede o comando X, `pergunte X` faz uma pergunta e `falhe` dá erro. */
+/** `espere N` demora N segundos, `execute X` pede o comando X, `pergunte X` faz uma pergunta, `falhe` dá erro
+ * e `gaste N` ocupa N tokens do contexto, até o próximo. */
 function answer({ messages, tools = [] }) {
   const text = [{ type: "text", text: "resposta pronta" }];
   const last = messages.at(-1).content;
@@ -43,7 +44,8 @@ export async function startApi() {
     const content = answer(message);
     const seconds = message.tools?.length ? prompt(message.messages).match(/^espere ([\d.]+)/)?.[1] : 0;
     const stop_reason = content[0].type === "text" ? "end_turn" : "tool_use";
-    const usage = { input_tokens: 10, output_tokens: 5 };
+    const spent = message.tools?.length ? prompt(message.messages, /^gaste /).match(/\d+/)?.[0] : undefined;
+    const usage = { input_tokens: Number(spent ?? 10), output_tokens: 5 };
     const base = { id: `msg_${Date.now()}`, type: "message", role: "assistant", model: message.model, usage };
     if (!message.stream) {
       response.writeHead(200, { "content-type": "application/json" });
