@@ -274,7 +274,7 @@ O tempo vai até o que terminar por último: o primeiro quadro da janela ou o te
 | Servidor parado | 237 e 244 ms | 290 ms | 202 e 205 ms | 220 ms |
 | Servidor já ativo | 241 e 250 ms | 266 ms | 225 e 202 ms | 235 ms |
 
-Com a memória da máquina esgotada, uma abertura chegou a 1,5 s. A memória com 10 terminais e os quadros por segundo ainda não foram medidos depois do protótipo.
+Com a memória da máquina esgotada, uma abertura chegou a 1,5 s. A memória com 10 terminais e os quadros por segundo não foram medidos depois do protótipo, por decisão de não fazer o teste de carga.
 
 ### Limitações conhecidas
 - O VTE ignora OSC 52. Programas que só copiam por essa sequência não alcançam a área de transferência. O Claude copia pelo `wl-copy`, do pacote `wl-clipboard`.
@@ -305,6 +305,14 @@ O teste ponta a ponta usa pastas temporárias e barramento D-Bus próprios e lim
 Os testes do Claude usam o executável de verdade, com uma API falsa em `127.0.0.1`, uma chave fictícia e `CLAUDE_CONFIG_DIR` temporário. Ele é procurado em `~/.local/share/claude/versions`, ou no caminho em `SURUBASH_E2E_CLAUDE`. Sem ele, esses testes são pulados.
 
 O Broadway não implementa arrastar e soltar: o GTK aborta ao começar. Por isso, o teste de arrastar abre o programa em um KWin sem tela (`kwin_wayland --virtual`), com um ponteiro simulado.
+
+## Instalação
+
+O pacote do Arch fica em `packaging/arch` e compila a cópia local. O `PKGBUILD` não pode ficar na raiz, porque o `makepkg` usa e limpa uma pasta `src` ao lado dele.
+
+- **Nome e ícone:** o `.desktop` e os ícones têm o identificador do programa, que também vai na janela e em `desktop-entry` de cada notificação. É por ele que o Plasma encontra os dois.
+- **Sem o tmux:** o programa abre uma janela com o comando de instalação e "Tentar de novo", sem tocar na organização salva.
+- **Atualização com o programa aberto:** o Linux acrescenta ` (deleted)` ao caminho do executável substituído. O programa o descarta, para os terminais criados depois usarem o executável novo.
 
 ## Fora do escopo
 
