@@ -30,6 +30,8 @@ A sua configuração do shell, do tmux e do Claude não é alterada.
 | `Ctrl+Shift+Page Up` e `Ctrl+Shift+Page Down` | Mover para cima e para baixo |
 | `Ctrl+Shift+L` | Ir para a barra lateral |
 | `Ctrl+Shift+K` | Skills e plugins |
+| `Ctrl++` e `Ctrl+-`, ou `Ctrl` e a roda do mouse | Aumentar e diminuir a letra dos terminais |
+| `Ctrl+0` | Voltar a letra ao tamanho do sistema |
 
 Com o foco no cabeçalho de um grupo, os três primeiros valem para ele: abrir um terminal dentro, apagar e renomear. `Shift+F10` abre o menu da linha.
 

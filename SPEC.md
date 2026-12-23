@@ -16,6 +16,7 @@ Aplicativo gráfico em Rust, para Linux, que abre, organiza e acompanha vários 
 - **RF02** Um terminal pode existir sem grupo.
 - **RF03** Fechar um terminal que está processando pede confirmação.
 - **RF04** Quando o shell termina (`exit`), o terminal sai da lista.
+- **RF22** Aumentar e diminuir a letra de todos os terminais, sem mudar a da interface. O tamanho continua o mesmo ao reabrir.
 
 ### Grupos
 - **RF05** Criar, renomear e apagar grupos. Há um só nível: não existem grupos dentro de grupos.
@@ -83,13 +84,14 @@ Os nomes, os grupos e a ordem ficam em `state.json`, gravado pela janela a cada 
 
 A lista `lost` guarda os terminais que terminaram com a janela aberta sem que ninguém os encerrasse, como na queda do servidor. Eles saem da barra lateral e são restaurados na próxima abertura.
 
-`state.json` tem três campos:
+`state.json` tem quatro campos:
 
 | Campo | Conteúdo |
 |---|---|
 | `terminals` | Identificador e nome dos terminais, na ordem da barra lateral |
 | `lost` | O mesmo, para os que esperam a próxima abertura |
 | `layout` | Lista de `{"terminal": id}` e `{"group": {"id", "name", "collapsed", "terminals": [id]}}`, na ordem da barra lateral |
+| `zoom` | Tamanho da letra dos terminais, em porcentagem da fonte do sistema: de 50 a 300, de 10 em 10. Só é gravado se for diferente de 100. Um valor fora do limite é ajustado, e um que não seja número vale 100 |
 
 `layout` inclui os identificadores de `lost`. É assim que um terminal perdido lembra o grupo e a posição: restaurá-lo é passar o registro de `lost` para `terminals`. Um grupo só guarda identificadores de terminais, então o formato não permite grupo dentro de grupo. Sem nenhum grupo, `layout` não é gravado e vale a ordem das listas, com os perdidos antes dos vivos.
 
@@ -137,6 +139,10 @@ O salvamento sem janela só copia o estado do tmux para o disco. Se ele parar, o
 | Mover o terminal uma posição para cima ou para baixo | Ctrl+Shift+PageUp e Ctrl+Shift+PageDown |
 | Ir para a barra lateral | Ctrl+Shift+L |
 | Skills e plugins do Claude | Ctrl+Shift+K |
+| Aumentar e diminuir a letra | Ctrl++ (ou Ctrl+=) e Ctrl+-, ou Ctrl e a roda do mouse |
+| Voltar a letra ao tamanho do sistema | Ctrl+0 |
+
+Os atalhos da letra também valem no teclado numérico. Ctrl+- deixa de chegar aos programas que o recebem como "desfazer"; para eles, continua valendo Ctrl+Shift+- (Ctrl+_).
 
 Na barra lateral, as setas percorrem terminais e grupos, Shift+F10 ou a tecla Menu abre o menu do item, e Esc volta ao terminal. No cabeçalho de um grupo, Enter recolhe ou expande, a seta para a esquerda recolhe e a para a direita expande. Com o foco nele, os atalhos de novo terminal, renomear, fechar e mover valem para o grupo: abrem um terminal dentro dele, trocam o nome, apagam e movem o grupo inteiro.
 
