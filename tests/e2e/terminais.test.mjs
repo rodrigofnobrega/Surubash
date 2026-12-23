@@ -95,6 +95,28 @@ for (const shell of ["/bin/zsh", "/bin/bash"]) {
       assert.equal(await app.typeAndFind("volta"), third);
     });
 
+    step("o foco no botão de fechar da linha selecionada é visível", async () => {
+      const [x, y] = rowClose(2);
+      // Só o lado esquerdo do botão, longe do contorno da própria linha. No tema claro, o
+      // contorno precisa ser escuro: um branco também mudaria a imagem, sem ser visto.
+      const darkest = async () => {
+        const image = await app.page.screenshot({ clip: { x: x - 15, y: y - 6, width: 6, height: 12 } });
+        return app.page.evaluate(async (data) => {
+          const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+          const canvas = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+          canvas.drawImage(bitmap, 0, 0);
+          return Math.min(...canvas.getImageData(0, 0, bitmap.width, bitmap.height).data);
+        }, image.toString("base64"));
+      };
+      await keyboard.press("Control+Shift+L");
+      await settledSidebar();
+      assert.ok((await darkest()) > 200, "sem contorno antes do foco");
+      await keyboard.press("Tab");
+      await until("contorno no botão", async () => (await darkest()) < 100);
+      await mouse.click(...row(2));
+      assert.equal(await app.typeAndFind("foco"), app.sessions()[2]);
+    });
+
     step("renomeia por atalho e pelo menu, sem mudar o identificador", async () => {
       const ids = app.sessions();
       const original = await settledSidebar();

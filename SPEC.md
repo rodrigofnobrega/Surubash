@@ -264,6 +264,18 @@ Medido em um KWin aninhado, sem tela física.
 | 20 mil linhas coloridas por segundo | 59 quadros/s, pausa de até 69 ms | 59 quadros/s, pausa de até 18 ms |
 | Despejo de 29 MB coloridos de uma vez | 1,7 s, 34 quadros/s, pausa de até 215 ms | 0,35 s, 61 quadros/s, pausa de até 30 ms |
 
+### Abertura depois do design completo
+Medido em 22/12/2026, na versão de release, em um KWin sem tela (`kwin_wayland --virtual`), com pastas temporárias, `.zshrc` mínimo, barramento D-Bus próprio e sem portais. São 20 aberturas por linha, em duas rodadas alternadas com o protótipo (commit `aa751dc`), depois de uma abertura descartada para aquecer o cache. A máquina estava em uso, com cerca de 4 GB de memória disponíveis e o swap quase cheio.
+
+O tempo vai até o que terminar por último: o primeiro quadro da janela ou o terminal (prompt na tela com o servidor parado, cliente conectado com ele ativo). Por isso, e pelo `.zshrc` diferente, os valores não se comparam com os da tabela anterior.
+
+| Medida | Versão atual, mediana de cada rodada | Pior caso | Protótipo, mediana de cada rodada | Pior caso |
+|---|---|---|---|---|
+| Servidor parado | 237 e 244 ms | 290 ms | 202 e 205 ms | 220 ms |
+| Servidor já ativo | 241 e 250 ms | 266 ms | 225 e 202 ms | 235 ms |
+
+Com a memória da máquina esgotada, uma abertura chegou a 1,5 s. A memória com 10 terminais e os quadros por segundo ainda não foram medidos depois do protótipo.
+
 ### Limitações conhecidas
 - O VTE ignora OSC 52. Programas que só copiam por essa sequência não alcançam a área de transferência. O Claude copia pelo `wl-copy`, do pacote `wl-clipboard`.
 - Com texto selecionado ou a tela rolada para cima, a saída nova só aparece ao voltar ao fim.

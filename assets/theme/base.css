@@ -59,8 +59,9 @@ paned > box scrollbar slider { background: @wall_line; }
 .navigation-sidebar > row:selected { background: @glaze; color: @text; }
 .navigation-sidebar > row:selected button { color: @text_muted; }
 .navigation-sidebar > row:selected button:hover { background: @glaze_hover; color: @text; }
-.navigation-sidebar > row:selected:focus-visible { outline-color: @accent; }
+.navigation-sidebar > row:selected:focus-visible, .navigation-sidebar > row:selected button:focus-visible { outline-color: @accent; }
 row.terminal, row.group { min-height: 30px; padding: 0 2px 0 8px; margin: 1px 6px; }
+row.group { padding-right: 8px; }
 /* Fechar só aparece na linha em uso, para os estados ficarem à vista. */
 row.terminal button { opacity: 0; }
 row.terminal:hover button, row.terminal:selected button, row.terminal button:focus-visible { opacity: 1; }
