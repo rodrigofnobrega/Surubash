@@ -109,6 +109,7 @@ Com um agente no terminal aberto, o pé da barra lateral mostra a classe `detail
 ## Outras telas
 
 - **Vazio** (`empty`): ladrilho grande, título (`title`), uma frase com o atalho e o botão principal (`suggested-action`).
+- **Falta do tmux** (`empty`): a mesma página, em uma janela só dela, com o comando de instalação selecionável e "Tentar de novo".
 - **Vazio em lista:** uma frase que diz por que não há nada, em `dim-label`.
 - **Carregando** (`status running`): ladrilho de processando e "Carregando…", acima da lista. O conteúdo já lido continua visível.
 - **Erro** (`status failed`): ladrilho de erro e uma frase com o motivo e o que ainda funciona.

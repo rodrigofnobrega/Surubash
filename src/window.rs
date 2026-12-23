@@ -89,6 +89,10 @@ pub fn open(app: &gtk4::Application) {
         window.present();
         return;
     }
+    if glib::find_program_in_path("tmux").is_none() {
+        open_without_tmux(app);
+        return;
+    }
 
     let ui = Rc::new(Window::build(app));
     ui.connect_actions(app);
@@ -672,6 +676,42 @@ pub fn icon_button(icon: &str, description: &str) -> gtk4::Button {
 }
 
 fn empty_page() -> gtk4::Box {
+    let hint = "Abra um com Ctrl+Shift+T. Ele continua vivo mesmo com o programa fechado.";
+    let (page, new) = message_page("Nenhum terminal aberto", hint, "Novo terminal");
+    new.set_action_name(Some("win.new"));
+    page
+}
+
+/// Sem o tmux, nenhum terminal abre, e a organização salva não pode ser conferida.
+fn open_without_tmux(app: &gtk4::Application) {
+    let hint = "O Surubash usa o tmux para manter os terminais vivos.\nInstale-o e tente de novo. No Arch Linux:";
+    let (page, retry) = message_page("O tmux não está instalado", hint, "Tentar de novo");
+    let command = gtk4::Label::builder()
+        .label("sudo pacman -S tmux")
+        .selectable(true)
+        .css_classes(["monospace"])
+        .build();
+    page.insert_child_after(&command, retry.prev_sibling().as_ref());
+    let window = gtk4::ApplicationWindow::builder()
+        .application(app)
+        .title("Surubash")
+        .default_width(560)
+        .default_height(340)
+        .child(&page)
+        .build();
+    let (app, target) = (app.clone(), window.downgrade());
+    retry.connect_clicked(move |_| {
+        if let Some(window) = target.upgrade() {
+            window.destroy();
+        }
+        open(&app);
+    });
+    retry.grab_focus();
+    window.present();
+}
+
+/// Título, uma frase e o botão principal, no centro da janela.
+fn message_page(title: &str, hint: &str, action: &str) -> (gtk4::Box, gtk4::Button) {
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(12)
@@ -685,23 +725,22 @@ fn empty_page() -> gtk4::Box {
         .build();
     page.append(&tile);
     let title = gtk4::Label::builder()
-        .label("Nenhum terminal aberto")
+        .label(title)
         .css_classes(["title"])
         .build();
     page.append(&title);
     let hint = gtk4::Label::builder()
-        .label("Abra um com Ctrl+Shift+T. Ele continua vivo mesmo com o programa fechado.")
+        .label(hint)
         .wrap(true)
         .justify(gtk4::Justification::Center)
         .css_classes(["dim-label"])
         .build();
     page.append(&hint);
-    let new = gtk4::Button::builder()
-        .label("Novo terminal")
+    let button = gtk4::Button::builder()
+        .label(action)
         .halign(gtk4::Align::Center)
         .css_classes(["suggested-action"])
         .build();
-    new.set_action_name(Some("win.new"));
-    page.append(&new);
-    page
+    page.append(&button);
+    (page, button)
 }
