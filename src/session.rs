@@ -25,6 +25,19 @@ pub fn data_dir() -> PathBuf {
     base.join("surubash")
 }
 
+/// Caminho do executável. Depois de uma atualização com o programa aberto, o Linux
+/// acrescenta ` (deleted)` ao nome, e o arquivo novo está no caminho sem isso.
+pub fn program() -> io::Result<PathBuf> {
+    env::current_exe().map(without_deleted)
+}
+
+fn without_deleted(path: PathBuf) -> PathBuf {
+    match path.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+        Some(name) if !path.exists() => OsString::from_vec(name.to_vec()).into(),
+        _ => path,
+    }
+}
+
 pub fn home() -> PathBuf {
     env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
@@ -91,7 +104,7 @@ pub fn attach_command(socket: &str, dir: &Path, id: &str) -> io::Result<Vec<Stri
     let dir = dir.display();
     let mut argv = scope_command(&[]);
     argv.extend(["env", "-u", "TMUX", "-u", "VTE_VERSION"].map(String::from));
-    argv.push(format!("SURUBASH_BIN={}", env::current_exe()?.display()));
+    argv.push(format!("SURUBASH_BIN={}", program()?.display()));
     argv.push(format!("SURUBASH_DATA={dir}"));
     argv.extend(["tmux", "-L", socket, "-f"].map(String::from));
     argv.push(format!("{dir}/tmux.conf"));
@@ -136,7 +149,7 @@ fn integration(dir: &Path, id: &str, shell: &str) -> io::Result<Integration> {
     integration.vars.push(var);
     private_file().append(true).open(agent::path(dir, id))?;
     // O servidor tmux pode ter sido iniciado por outra versão do programa.
-    let program = env::current_exe()?;
+    let program = program()?;
     let var = format!("SURUBASH_BIN={}", program.display());
     integration.vars.push(var);
     Ok(integration)
@@ -359,6 +372,13 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
+
+    #[test]
+    fn caminho_do_programa_vale_depois_de_uma_atualizacao() {
+        let clean = |path: &str| without_deleted(path.into());
+        assert_eq!(clean("/x/surubash (deleted)"), Path::new("/x/surubash"));
+        assert_eq!(clean("/x/surubash"), Path::new("/x/surubash"));
+    }
 
     struct Server {
         dir: PathBuf,
