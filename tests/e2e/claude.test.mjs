@@ -173,7 +173,8 @@ describe("estado dos agentes Claude", { skip: !CLAUDE && "sem o Claude instalado
     const open = await sidebar();
     process.kill(claude.id, "SIGKILL");
     await until("shell de volta", () => ui.shell(two)[1] === "");
-    await until("prompt", () => /%\s*$/.test(app.screen(two).trimEnd()));
+    // O modo de mouse do Claude continua ligado, e o ponteiro escreve algo como `35;40;17M`.
+    await until("prompt", () => /%[\s\d;<Mm]*$/.test(app.screen(two)));
     await changes("linha comum", open);
     await app.screenshot("claude-morto");
     assert.equal(notified().length, 2);
