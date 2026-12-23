@@ -45,7 +45,8 @@ export async function startApi() {
     const seconds = message.tools?.length ? prompt(message.messages).match(/^espere ([\d.]+)/)?.[1] : 0;
     const stop_reason = content[0].type === "text" ? "end_turn" : "tool_use";
     const spent = message.tools?.length ? prompt(message.messages, /^gaste /).match(/\d+/)?.[0] : undefined;
-    const usage = { input_tokens: Number(spent ?? 10), output_tokens: 5 };
+    // Sem `gaste`, não há leitura do contexto, e a linha do agente só muda com o estado.
+    const usage = { input_tokens: Number(spent ?? 0), output_tokens: 5 };
     const base = { id: `msg_${Date.now()}`, type: "message", role: "assistant", model: message.model, usage };
     if (!message.stream) {
       response.writeHead(200, { "content-type": "application/json" });
