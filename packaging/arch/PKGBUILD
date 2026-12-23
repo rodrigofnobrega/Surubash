@@ -1,0 +1,31 @@
+# Compila a cópia local do repositório: rode `makepkg -si` nesta pasta.
+# Não mova este arquivo para a raiz: o makepkg usa e limpa uma pasta `src` ao lado dele.
+pkgname=surubash
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Terminais que continuam vivos, com o estado dos agentes Claude'
+arch=('x86_64')
+url='https://github.com/rodrigofnobrega/Surubash'
+license=('MIT')
+depends=('gtk4' 'vte4' 'glib2' 'pango' 'graphene' 'glibc' 'libgcc'
+         'hicolor-icon-theme' 'coreutils' 'sh' 'systemd' 'tmux')
+makedepends=('cargo')
+optdepends=('zsh: indicador de estado no zsh'
+            'wl-clipboard: copiar a partir do Claude')
+options=('!debug')
+
+build() {
+  cd "$startdir/../.."
+  cargo build --release --locked --target-dir "$srcdir/target"
+}
+
+package() {
+  cd "$startdir/../.."
+  local id=io.github.rodrigofnobrega.Surubash
+  local icons="$pkgdir/usr/share/icons/hicolor"
+  install -Dm755 "$srcdir/target/release/surubash" -t "$pkgdir/usr/bin"
+  install -Dm644 "packaging/arch/$id.desktop" -t "$pkgdir/usr/share/applications"
+  install -Dm644 "assets/icons/$id.svg" -t "$icons/scalable/apps"
+  install -Dm644 "assets/icons/$id-symbolic.svg" -t "$icons/symbolic/apps"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

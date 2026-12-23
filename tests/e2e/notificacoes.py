@@ -31,10 +31,10 @@ def call(connection, _sender, _path, _interface, method, parameters, invocation)
     values = parameters.unpack()
     result = None
     if method == "Notify":
-        app, replaced, _icon, title, body, actions, _hints, _timeout = values
+        app, replaced, _icon, title, body, actions, hints, _timeout = values
         last_id += 1
         number = replaced or last_id
-        record(id=number, app=app, title=title, body=body, actions=actions)
+        record(id=number, app=app, desktop=hints.get("desktop-entry"), title=title, body=body, actions=actions)
         result = GLib.Variant("(u)", (number,))
     elif method == "CloseNotification":
         record(closed=values[0])

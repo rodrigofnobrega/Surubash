@@ -115,6 +115,8 @@ describe("avisos de tarefa longa", () => {
     await ui.finished(grouped, "sleep 10.3; (exit 3)");
     await until("notificações", () => ui.notifications().length >= 2);
     const texts = ui.notifications().map(({ app, title, body, actions }) => [app, title, body, actions[0]]);
+    // É por ele que o Plasma acha o nome e o ícone no arquivo .desktop.
+    for (const { desktop } of ui.notifications()) assert.equal(desktop, "io.github.rodrigofnobrega.Surubash");
     assert.deepEqual(texts.sort(), [
       ["Surubash", "Terminal 3: sleep 10.3; (exit 3)", "Erro 3 após 0:10", "default"],
       ["Surubash", "web <b>&: sleep 10.2", "Concluído em 0:10", "default"],

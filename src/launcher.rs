@@ -64,7 +64,7 @@ fn integrate(args: &[OsString]) -> Option<PathBuf> {
         Some(user) => parse(user)?,
         None => Map::new(),
     };
-    let program = env::current_exe().ok()?;
+    let program = session::program().ok()?;
     add_hooks(&mut settings, &program)?;
     add_statusline(&mut settings, &program, sources(&rest).to_str()?)?;
     let path = dir.join(DIR).join(id);

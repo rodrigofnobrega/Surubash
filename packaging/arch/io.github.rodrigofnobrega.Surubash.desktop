@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Surubash
+GenericName=Terminal
+Comment=Terminais que continuam vivos, com o estado dos agentes Claude
+Exec=surubash
+Icon=io.github.rodrigofnobrega.Surubash
+Categories=System;TerminalEmulator;
+Keywords=shell;tmux;claude;
+StartupNotify=true
+StartupWMClass=io.github.rodrigofnobrega.Surubash

@@ -9,7 +9,7 @@ import { chromium } from "playwright";
 
 const DISPLAY = Number(process.env.SURUBASH_E2E_DISPLAY ?? 102);
 const PORT = Number(process.env.SURUBASH_E2E_PORT ?? 8080 + DISPLAY);
-const BINARY = path.resolve(import.meta.dirname, "../../target/debug/surubash");
+export const BINARY = path.resolve(import.meta.dirname, "../../target/debug/surubash");
 const SCREENSHOTS = path.join(import.meta.dirname, "capturas");
 
 // Posições na janela do Broadway, que abre sempre no mesmo lugar e tamanho.
@@ -157,9 +157,13 @@ export async function start({ shell = "/bin/zsh", prepare = () => {} } = {}) {
     page,
     tmux,
     sessions,
-    async open() {
+    /** Só abre o programa, sem esperar um terminal. */
+    async launch(binary = BINARY) {
       await until("janela anterior fora da tela", async () => !(await app.surfaces()));
-      program = run("dbus-run-session", ["--", BINARY]);
+      program = run("dbus-run-session", ["--", binary]);
+    },
+    async open(binary) {
+      await app.launch(binary);
       await until("terminal conectado", () => tmux("list-clients"));
       // O cliente do tmux pode chegar antes da janela, e as teclas se perderiam.
       if (env.GDK_BACKEND === "broadway") await until("janela visível", app.surfaces);
