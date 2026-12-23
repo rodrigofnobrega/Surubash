@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::layout::Layout;
 use crate::session;
+use crate::zoom::Zoom;
 
 const FILE: &str = "state.json";
 
@@ -23,6 +24,8 @@ pub struct State {
     /// é gravada, e vale a ordem das duas listas.
     #[serde(skip_serializing_if = "Layout::has_no_groups")]
     pub layout: Layout,
+    #[serde(skip_serializing_if = "Zoom::is_default")]
+    pub zoom: Zoom,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -240,6 +243,31 @@ mod tests {
         let ended = state.reconcile(&ids(&["a", "c"]), |id| id == "b");
         assert_eq!(ended, saved(&[("b", "B")]));
         assert_eq!(order(&state), ["a", "G", "H", "c"]);
+    }
+
+    #[test]
+    fn tamanho_da_letra_invalido_nao_descarta_a_organizacao() {
+        let default = Zoom::default();
+        let cases = [
+            ("120", default.step(2)),
+            ("120.4", default.step(2)),
+            ("0", default.step(-5)),
+            ("-1e300", default.step(-5)),
+            ("99999999999999999999", default.step(20)),
+            // É assim que o serde_json grava NaN e infinito.
+            ("null", default),
+            ("\"NaN\"", default),
+            ("{\"a\":[1]}", default),
+        ];
+        for (value, zoom) in cases {
+            let content = format!(r#"{{"terminals":[{{"id":"a","name":"x"}}],"zoom":{value}}}"#);
+            let state: State = serde_json::from_str(&content).unwrap();
+            assert_eq!(state.terminals, saved(&[("a", "x")]));
+            assert_eq!(state.zoom, zoom, "{value}");
+            let written = serde_json::to_string(&state).unwrap();
+            assert_eq!(written.contains("zoom"), !zoom.is_default());
+            assert_eq!(serde_json::from_str::<State>(&written).unwrap(), state);
+        }
     }
 
     #[test]

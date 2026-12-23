@@ -14,6 +14,7 @@ mod status;
 mod statusline;
 mod theme;
 mod window;
+mod zoom;
 
 use std::ffi::OsStr;
 use std::time::Duration;

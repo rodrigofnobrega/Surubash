@@ -23,10 +23,13 @@ use crate::session;
 use crate::skills_panel;
 use crate::state::{SavedTerminal, State, default_name};
 use crate::status::{self, Status};
+use crate::zoom::Zoom;
 
 const EMPTY_PAGE: &str = "vazio";
 const MOVE_UP: &str = "<Control><Shift>Page_Up";
 const MOVE_DOWN: &str = "<Control><Shift>Page_Down";
+/// Rolagem do touchpad, em pixels, que equivale a um clique da roda.
+const PIXELS_PER_STEP: f64 = 30.0;
 
 /// O `id` identifica a sessão no tmux e nos arquivos. O nome é texto livre: vive
 /// no rótulo e é copiado para o disco por `Window::save`.
@@ -82,6 +85,8 @@ struct Window {
     alerts: RefCell<HashMap<String, Alerts>>,
     /// Alguém já teclou ou clicou nesta janela.
     used: Cell<bool>,
+    /// Vale para todos os terminais.
+    zoom: Cell<Zoom>,
 }
 
 pub fn open(app: &gtk4::Application) {
@@ -113,6 +118,7 @@ pub fn open(app: &gtk4::Application) {
             eprintln!("Não foi possível ler o histórico salvo: {error}");
         }
     }
+    ui.zoom.set(state.zoom);
     ui.lost.replace(state.lost);
     ui.layout.replace(state.layout.clone());
     for group in state.layout.groups() {
@@ -236,46 +242,97 @@ impl Window {
             ticking: Cell::default(),
             alerts: RefCell::default(),
             used: Cell::default(),
+            zoom: Cell::default(),
         }
     }
 
-    /// Os atalhos evitam combinações usadas pelos shells e pelo Claude. Com o foco no
+    /// Os atalhos evitam combinações usadas pelos shells e pelo Claude. A exceção é
+    /// Ctrl+-, que alguns programas recebem como "desfazer": vale o costume dos outros
+    /// terminais, e Ctrl+Shift+- (Ctrl+_) continua chegando a eles. Com o foco no
     /// cabeçalho de um grupo, os três primeiros valem para o grupo.
     fn connect_actions(self: &Rc<Self>, app: &gtk4::Application) {
         type Action = fn(&Rc<Window>);
-        let actions: [(&str, &str, Action); 10] = [
-            ("new", "<Control><Shift>t", |ui| {
+        let actions: [(&str, &[&str], Action); 13] = [
+            ("new", &["<Control><Shift>t"], |ui| {
                 ui.add_new(ui.focused_group().as_deref());
             }),
-            ("rename", "<Control><Shift>r", |ui| {
+            ("rename", &["<Control><Shift>r"], |ui| {
                 if let Some(group) = ui.focused_group() {
                     ui.rename_group(&group);
                 } else if let Some(terminal) = ui.selected() {
                     ui.rename(&terminal);
                 }
             }),
-            ("close", "<Control><Shift>w", |ui| {
+            ("close", &["<Control><Shift>w"], |ui| {
                 if let Some(group) = ui.focused_group() {
                     ui.request_delete(&group, &[]);
                 } else if let Some(terminal) = ui.selected() {
                     ui.request_close(&terminal);
                 }
             }),
-            ("next", "<Control>Tab", |ui| ui.step(true)),
-            ("previous", "<Control><Shift>Tab", |ui| ui.step(false)),
-            ("new-group", "<Control><Shift>g", |ui| ui.new_group()),
-            ("sidebar", "<Control><Shift>l", |ui| ui.focus_sidebar()),
-            ("move-up", MOVE_UP, |ui| ui.move_by(false)),
-            ("move-down", MOVE_DOWN, |ui| ui.move_by(true)),
-            ("skills", "<Control><Shift>k", |ui| ui.open_skills()),
+            ("next", &["<Control>Tab"], |ui| ui.step(true)),
+            ("previous", &["<Control><Shift>Tab"], |ui| ui.step(false)),
+            ("new-group", &["<Control><Shift>g"], |ui| ui.new_group()),
+            ("sidebar", &["<Control><Shift>l"], |ui| ui.focus_sidebar()),
+            ("move-up", &[MOVE_UP], |ui| ui.move_by(false)),
+            ("move-down", &[MOVE_DOWN], |ui| ui.move_by(true)),
+            ("skills", &["<Control><Shift>k"], |ui| ui.open_skills()),
+            (
+                "zoom-in",
+                &["<Control>plus", "<Control>equal", "<Control>KP_Add"],
+                |ui| ui.set_zoom(ui.zoom.get().step(1)),
+            ),
+            (
+                "zoom-out",
+                &["<Control>minus", "<Control>KP_Subtract"],
+                |ui| ui.set_zoom(ui.zoom.get().step(-1)),
+            ),
+            ("zoom-reset", &["<Control>0", "<Control>KP_0"], |ui| {
+                ui.set_zoom(Zoom::default());
+            }),
         ];
-        for (name, accel, run) in actions {
+        for (name, accels, run) in actions {
             let action = gio::SimpleAction::new(name, None);
             let ui = self.clone();
             action.connect_activate(move |_, _| run(&ui));
             self.window.add_action(&action);
-            app.set_accels_for_action(&format!("win.{name}"), &[accel]);
+            app.set_accels_for_action(&format!("win.{name}"), accels);
         }
+    }
+
+    fn set_zoom(&self, zoom: Zoom) {
+        if self.zoom.replace(zoom) == zoom {
+            return;
+        }
+        for terminal in self.terminals.borrow().iter() {
+            terminal.view.set_font_scale(zoom.scale());
+        }
+        self.save();
+    }
+
+    /// Ctrl com a roda muda o tamanho da letra, antes que o VTE receba o evento.
+    fn connect_zoom(self: &Rc<Self>, view: &vte4::Terminal) {
+        let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
+        scroll.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let ui = self.clone();
+        // O touchpad e as rodas de alta resolução enviam frações de um passo.
+        let pending = Cell::new(0.0);
+        scroll.connect_scroll(move |scroll, _, dy| {
+            let modifiers = scroll.current_event_state();
+            if !modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+                pending.set(0.0);
+                return glib::Propagation::Proceed;
+            }
+            let unit = match scroll.unit() {
+                gdk::ScrollUnit::Surface => PIXELS_PER_STEP,
+                _ => 1.0,
+            };
+            let total = pending.get() + dy / unit;
+            pending.set(total.fract());
+            ui.set_zoom(ui.zoom.get().step(-total.trunc() as i32));
+            glib::Propagation::Stop
+        });
+        view.add_controller(scroll);
     }
 
     fn connect_list(self: &Rc<Self>) {
@@ -475,6 +532,8 @@ impl Window {
             ui.remove(&id);
         });
 
+        terminal.view.set_font_scale(self.zoom.get().scale());
+        self.connect_zoom(&terminal.view);
         self.connect_answers(&terminal);
         self.pages.add_named(&terminal.view, Some(&terminal.id));
         self.terminals.borrow_mut().push(terminal.clone());
@@ -491,6 +550,7 @@ impl Window {
             terminals: self.order().iter().map(|(item, _)| item.saved()).collect(),
             lost,
             layout,
+            zoom: self.zoom.get(),
         };
         if let Err(error) = state.save(&session::data_dir()) {
             eprintln!("Não foi possível salvar a organização dos terminais: {error}");
